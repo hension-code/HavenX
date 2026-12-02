@@ -10,6 +10,7 @@ import sh.haven.rdp.RdpConfig
 import sh.haven.rdp.RdpException
 import java.io.Closeable
 import java.nio.ByteBuffer
+import kotlin.coroutines.cancellation.CancellationException
 
 private const val TAG = "RdpSession"
 
@@ -43,7 +44,7 @@ class RdpSession(
     var onFrameUpdate: ((Bitmap) -> Unit)? = null
 
     /** Called when an error occurs. */
-    var onError: ((Exception) -> Unit)? = null
+    var onError: ((Throwable) -> Unit)? = null
 
     /**
      * Start the RDP connection on the current thread.
@@ -51,7 +52,8 @@ class RdpSession(
      */
     fun start() {
         if (closed) return
-        Log.d(TAG, "Starting RDP session $sessionId: $host:$port user=$username")
+        val connectHost = formatConnectHost(host)
+        Log.d(TAG, "Starting RDP session $sessionId: $connectHost:$port user=$username")
 
         try {
             val config = RdpConfig(
@@ -85,12 +87,14 @@ class RdpSession(
                 }
             })
 
-            c.connect(host, port.toUShort())
-            Log.d(TAG, "RDP connected to $host:$port")
+            c.connect(connectHost, port.toUShort())
+            Log.d(TAG, "RDP connected to $connectHost:$port")
 
             // Initial frame
             refreshBitmap()
-        } catch (e: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
             Log.e(TAG, "RDP connection failed", e)
             onError?.invoke(e)
             onDisconnected?.invoke()
@@ -173,6 +177,29 @@ class RdpSession(
         synchronized(this) {
             currentBitmap?.recycle()
             currentBitmap = null
+        }
+    }
+
+    companion object {
+        /**
+         * Formats host for Rust's `format!("{}:{}", host, port)` TCP dialer.
+         * Bare IPv6 literals (containing ':') are wrapped in brackets so Rust parses them cleanly.
+         */
+        fun formatConnectHost(host: String): String {
+            val trimmed = host.trim()
+            if (trimmed.isEmpty()) return trimmed
+            if (trimmed.startsWith("[") && trimmed.endsWith("]")) return trimmed
+            return if (trimmed.contains(':')) "[$trimmed]" else trimmed
+        }
+
+        /** Removes surrounding IPv6 brackets and whitespace (e.g. for SSH port-forwarding targets). */
+        fun stripHostBrackets(host: String): String {
+            val trimmed = host.trim()
+            return if (trimmed.startsWith("[") && trimmed.endsWith("]") && trimmed.length >= 2) {
+                trimmed.substring(1, trimmed.length - 1)
+            } else {
+                trimmed
+            }
         }
     }
 }

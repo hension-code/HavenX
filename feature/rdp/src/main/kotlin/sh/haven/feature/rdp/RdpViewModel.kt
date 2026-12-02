@@ -17,11 +17,13 @@ import sh.haven.core.rdp.RdpSessionManager
 import sh.haven.core.ssh.SshClient
 import sh.haven.core.ssh.SshSessionManager
 import sh.haven.rdp.MouseButton
+import sh.haven.rdp.RdpException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.inject.Inject
+import kotlin.coroutines.cancellation.CancellationException
 
 private const val TAG = "RdpViewModel"
 
@@ -102,14 +104,17 @@ class RdpViewModel @Inject constructor(
                     ?: throw IllegalStateException(
                         "SSH session not found. Return to the Terminal tab and check the connection is still active."
                     )
+                val forwardHost = RdpSession.stripHostBrackets(remoteHost)
                 val localPort = client.setPortForwardingL(
-                    "127.0.0.1", 0, remoteHost, remotePort,
+                    "127.0.0.1", 0, forwardHost, remotePort,
                 )
                 tunnelPort = localPort
                 tunnelSessionId = sessionId
-                Log.d(TAG, "SSH tunnel: localhost:$localPort -> $remoteHost:$remotePort")
+                Log.d(TAG, "SSH tunnel: localhost:$localPort -> $forwardHost:$remotePort")
                 doConnect("127.0.0.1", localPort, username, password, domain)
-            } catch (e: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
                 Log.e(TAG, "SSH tunnel setup failed", e)
                 _error.value = describeError(e, remoteHost, remotePort)
             }
@@ -127,7 +132,9 @@ class RdpViewModel @Inject constructor(
             try {
                 _error.value = null
                 doConnect(host, port, username, password, domain)
-            } catch (e: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
                 Log.e(TAG, "RDP connect failed", e)
                 _error.value = describeError(e, host, port)
             }
@@ -248,10 +255,31 @@ class RdpViewModel @Inject constructor(
 
     companion object {
         /** Map RDP/network exceptions to user-friendly messages. */
-        fun describeError(e: Exception, host: String? = null, port: Int? = null): String {
+        fun describeError(e: Throwable, host: String? = null, port: Int? = null): String {
             val portStr = port?.toString() ?: "3389"
-            val hostStr = host ?: "the remote host"
+            val hostStr = host?.let { RdpSession.formatConnectHost(it) }?.ifBlank { null } ?: "the remote host"
             return when (e) {
+                is RdpException.ConnectionFailed -> buildString {
+                    append("Could not connect to $hostStr:$portStr.\n\n")
+                    append("Check:\n")
+                    append("  - Host address and port are correct\n")
+                    append("  - Remote Desktop / xrdp is running on the target machine\n")
+                    append("  - Port $portStr is not blocked by a firewall")
+                }
+                is RdpException.AuthenticationFailed -> buildString {
+                    append("Authentication failed.\n\n")
+                    append("Check your username and password.\n")
+                    append("For xrdp, the username/password should match a system account.\n")
+                    append("Domain can usually be left empty for Linux/xrdp connections.")
+                }
+                is RdpException.TlsException ->
+                    "TLS negotiation failed with $hostStr:$portStr. The server may require specific security settings."
+                is RdpException.ProtocolException ->
+                    "RDP protocol error communicating with $hostStr:$portStr."
+                is RdpException.Disconnected ->
+                    "Disconnected from $hostStr:$portStr."
+                is RdpException.IoException ->
+                    "Network I/O error communicating with $hostStr:$portStr."
                 is ConnectException -> buildString {
                     append("Connection refused")
                     if (e.message?.contains("refused", ignoreCase = true) == true) {
@@ -275,7 +303,9 @@ class RdpViewModel @Inject constructor(
                 is NoRouteToHostException ->
                     "No route to $hostStr. Check your network connection and that the host is reachable."
                 else -> {
-                    val msg = e.message ?: "Unknown error"
+                    val msg = e.message?.takeIf { it.isNotBlank() }
+                        ?: e::class.simpleName
+                        ?: "Unknown error"
                     when {
                         msg.contains("Authentication", ignoreCase = true) -> buildString {
                             append("Authentication failed.\n\n")

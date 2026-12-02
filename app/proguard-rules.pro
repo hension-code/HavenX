@@ -23,6 +23,12 @@
 -keep class com.hierynomus.** { *; }
 -keep class net.engio.** { *; }
 
+# Keep JNA & UniFFI RDP native bindings (reflection accesses Structure fields and interface methods by name)
+-keep class com.sun.jna.** { *; }
+-keep class * implements com.sun.jna.** { *; }
+-keep class * extends com.sun.jna.Structure { *; }
+-keep class sh.haven.rdp.** { *; }
+
 # Keep Hilt generated classes
 -keep class dagger.hilt.** { *; }
 -keep class javax.inject.** { *; }
