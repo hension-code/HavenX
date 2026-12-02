@@ -810,7 +810,7 @@ private fun VncKeyToolbar(
         .toSet()
 
     Surface(tonalElevation = 2.dp) {
-        if (layout.rows.size >= 2 && presentNavKeys.isNotEmpty()) {
+        if (layout.supportsAlignedNavGrid()) {
             val (row1Left, row1Right) = vncSplitAroundNav(layout.row1)
             val (row2Left, row2Right) = vncSplitAroundNav(layout.row2)
 

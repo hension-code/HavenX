@@ -78,4 +78,15 @@
     <string name="snippet_name">指令名称</string>
     <string name="command_content">命令内容</string>
     <string name="auto_append_enter">自动附加回车符执行</string>
+    <string name="toolbar_row_1">第 1 行</string>
+    <string name="toolbar_row_2">第 2 行</string>
+    <string name="toolbar_add_keys">添加按键</string>
+    <string name="toolbar_drag_hint">拖动左侧手柄可自由排序，也可在两行间移动按键</string>
+    <string name="toolbar_row_empty">当前行为空，请切换到“添加按键”标签添加。</string>
+    <string name="toolbar_navigation_keys">方向与导航</string>
+    <string name="toolbar_add_to_row">添加到：</string>
+    <string name="toolbar_move_to_row1">移至R1</string>
+    <string name="toolbar_move_to_row2">移至R2</string>
+    <string name="toolbar_remove_key">移除按键</string>
+    <string name="toolbar_drag_to_reorder">拖动排序</string>
 </resources>

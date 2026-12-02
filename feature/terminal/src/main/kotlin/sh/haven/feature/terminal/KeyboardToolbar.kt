@@ -166,7 +166,7 @@ fun KeyboardToolbar(
                     onPaste = onPaste,
                 )
             }
-        } else if (layout.rows.size >= 2) {
+        } else if (layout.supportsAlignedNavGrid()) {
             // Two-row layout: use aligned nav block grid
             AlignedToolbarContent(
                 layout = layout,
@@ -188,29 +188,84 @@ fun KeyboardToolbar(
                 onComboKeySelected = onComboKeySelected,
             )
         } else {
-            // Single-row fallback
-            Column {
-                for (row in layout.rows) {
-                    if (row.isNotEmpty()) {
-                        ToolbarRow(
-                            items = row,
-                            onSendBytes = onSendBytes,
-                            focusRequester = focusRequester,
-                            ctrlActive = ctrlActive,
-                            altActive = altActive,
-                            shiftActive = shiftActive,
-                            imeVisible = imeVisible,
-                            view = view,
-                            onToggleCtrl = onToggleCtrl,
-                            onToggleAlt = onToggleAlt,
-                            onToggleShift = { shiftActive = !shiftActive },
-                            onShiftUsed = { shiftActive = false },
-                            onVncTap = onVncTap,
-                            snippets = snippets,
-                        onSnippetSelected = onSnippetSelected,
-                            comboKeys = comboKeys,
-                            onComboKeySelected = onComboKeySelected,
+            // Custom key ordering, >2 rows, or single-row layout: render each row strictly in order
+            LinearToolbarContent(
+                layout = layout,
+                onSendBytes = onSendBytes,
+                focusRequester = focusRequester,
+                ctrlActive = ctrlActive,
+                altActive = altActive,
+                shiftActive = shiftActive,
+                imeVisible = imeVisible,
+                view = view,
+                onToggleCtrl = onToggleCtrl,
+                onToggleAlt = onToggleAlt,
+                onToggleShift = { shiftActive = !shiftActive },
+                onShiftUsed = { shiftActive = false },
+                onVncTap = onVncTap,
+                snippets = snippets,
+                onSnippetSelected = onSnippetSelected,
+                comboKeys = comboKeys,
+                onComboKeySelected = onComboKeySelected,
+            )
+        }
+    }
+}
+
+/**
+ * Renders all non-empty toolbar rows strictly in their configured item order,
+ * scrolling horizontally together when there are multiple rows.
+ */
+@Composable
+private fun LinearToolbarContent(
+    layout: ToolbarLayout,
+    onSendBytes: (ByteArray) -> Unit,
+    focusRequester: FocusRequester,
+    ctrlActive: Boolean,
+    altActive: Boolean,
+    shiftActive: Boolean,
+    imeVisible: Boolean,
+    view: android.view.View,
+    onToggleCtrl: () -> Unit,
+    onToggleAlt: () -> Unit,
+    onToggleShift: () -> Unit,
+    onShiftUsed: () -> Unit,
+    onVncTap: (() -> Unit)?,
+    snippets: List<Snippet>,
+    onSnippetSelected: (Snippet) -> Unit,
+    comboKeys: List<TerminalComboKey>,
+    onComboKeySelected: (TerminalComboKey) -> Unit,
+) {
+    val nonEmptyRows = layout.rows.filter { it.isNotEmpty() }
+    if (nonEmptyRows.isEmpty()) return
+
+    val vncRowIndex = if (nonEmptyRows.size >= 2) 1 else 0
+    Row(
+        modifier = Modifier
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 4.dp),
+    ) {
+        Column {
+            nonEmptyRows.forEachIndexed { rowIndex, row ->
+                KeyRow {
+                    if (onVncTap != null && rowIndex == vncRowIndex) {
+                        ToolbarIconButton(Icons.Filled.DesktopWindows, "VNC Desktop", onVncTap)
+                    }
+                    for (item in row) {
+                        RenderItem(
+                            item, onSendBytes, focusRequester, ctrlActive, altActive,
+                            shiftActive, imeVisible, view, onToggleCtrl, onToggleAlt, onToggleShift,
+                            onShiftUsed, comboKeys, onComboKeySelected,
                         )
+                        if (item is ToolbarItem.BuiltIn && item.key == ToolbarKey.KEYBOARD) {
+                            SnippetsDropdown(
+                                snippets = snippets,
+                                focusRequester = focusRequester,
+                                imeVisible = imeVisible,
+                                view = view,
+                                onSelect = onSnippetSelected,
+                            )
+                        }
                     }
                 }
             }

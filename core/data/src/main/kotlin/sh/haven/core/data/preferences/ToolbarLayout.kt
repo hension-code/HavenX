@@ -42,6 +42,28 @@ data class ToolbarLayout(val rows: List<List<ToolbarItem>>) {
     val row1: List<ToolbarItem> get() = rows.getOrElse(0) { emptyList() }
     val row2: List<ToolbarItem> get() = rows.getOrElse(1) { emptyList() }
 
+    /**
+     * Whether this layout is compatible with the fixed 2x4 aligned navigation block grid.
+     *
+     * Returns true only when:
+     * - There are exactly 2 rows and at least one navigation key is present
+     * - In row 1, any navigation keys form a contiguous block (no non-nav keys interleaved)
+     *   using only top-row nav keys in canonical order (`Home, ↑, End, PgUp`)
+     * - In row 2, any navigation keys form a contiguous block (no non-nav keys interleaved)
+     *   using only bottom-row nav keys in canonical order (`←, ↓, →, PgDn`)
+     *
+     * When false (e.g. user reordered nav keys, placed symbols between nav keys, or moved nav
+     * keys across rows), renderers should draw each row strictly in its configured item order.
+     */
+    fun supportsAlignedNavGrid(): Boolean {
+        if (rows.size != 2) return false
+        val row1Navs = extractContiguousNavBlock(row1) ?: return false
+        val row2Navs = extractContiguousNavBlock(row2) ?: return false
+        if (row1Navs.isEmpty() && row2Navs.isEmpty()) return false
+        return isOrderedSubsequence(row1Navs, ALIGNED_NAV_TOP) &&
+            isOrderedSubsequence(row2Navs, ALIGNED_NAV_BOTTOM)
+    }
+
     fun toJson(): String {
         val arr = JSONArray()
         for (row in rows) {
@@ -61,6 +83,49 @@ data class ToolbarLayout(val rows: List<List<ToolbarItem>>) {
     }
 
     companion object {
+        private val ALIGNED_NAV_TOP = listOf(
+            ToolbarKey.HOME,
+            ToolbarKey.ARROW_UP,
+            ToolbarKey.END,
+            ToolbarKey.PGUP,
+        )
+        private val ALIGNED_NAV_BOTTOM = listOf(
+            ToolbarKey.ARROW_LEFT,
+            ToolbarKey.ARROW_DOWN,
+            ToolbarKey.ARROW_RIGHT,
+            ToolbarKey.PGDN,
+        )
+        private val ALL_NAV_KEYS = (ALIGNED_NAV_TOP + ALIGNED_NAV_BOTTOM).toSet()
+
+        /**
+         * Returns the nav keys in [row] if they appear as a single contiguous slice with no
+         * duplicates; returns null if any non-nav key sits between two nav keys or a nav key repeats.
+         */
+        private fun extractContiguousNavBlock(row: List<ToolbarItem>): List<ToolbarKey>? {
+            val firstIdx = row.indexOfFirst { it is ToolbarItem.BuiltIn && it.key in ALL_NAV_KEYS }
+            if (firstIdx == -1) return emptyList()
+            val lastIdx = row.indexOfLast { it is ToolbarItem.BuiltIn && it.key in ALL_NAV_KEYS }
+            val result = ArrayList<ToolbarKey>(lastIdx - firstIdx + 1)
+            val seen = HashSet<ToolbarKey>()
+            for (i in firstIdx..lastIdx) {
+                val item = row[i] as? ToolbarItem.BuiltIn ?: return null
+                if (item.key !in ALL_NAV_KEYS) return null
+                if (!seen.add(item.key)) return null
+                result.add(item.key)
+            }
+            return result
+        }
+
+        private fun isOrderedSubsequence(candidate: List<ToolbarKey>, canonical: List<ToolbarKey>): Boolean {
+            var pos = -1
+            for (key in candidate) {
+                val idx = canonical.indexOf(key)
+                if (idx <= pos) return false
+                pos = idx
+            }
+            return true
+        }
+
         val DEFAULT = ToolbarLayout(listOf(
             ToolbarKey.DEFAULT_ROW1.map { ToolbarItem.BuiltIn(it) },
             ToolbarKey.DEFAULT_ROW2.map { ToolbarItem.BuiltIn(it) },

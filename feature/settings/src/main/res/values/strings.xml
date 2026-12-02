@@ -78,4 +78,15 @@
     <string name="snippet_name">Snippet Name</string>
     <string name="command_content">Command Content</string>
     <string name="auto_append_enter">Auto append Enter</string>
+    <string name="toolbar_row_1">Row 1</string>
+    <string name="toolbar_row_2">Row 2</string>
+    <string name="toolbar_add_keys">Add keys</string>
+    <string name="toolbar_drag_hint">Drag handle to reorder, or move keys between rows</string>
+    <string name="toolbar_row_empty">No keys in this row. Switch to "Add keys" to add some.</string>
+    <string name="toolbar_navigation_keys">Navigation</string>
+    <string name="toolbar_add_to_row">Add to:</string>
+    <string name="toolbar_move_to_row1">R1</string>
+    <string name="toolbar_move_to_row2">R2</string>
+    <string name="toolbar_remove_key">Remove key</string>
+    <string name="toolbar_drag_to_reorder">Drag to reorder</string>
 </resources>
