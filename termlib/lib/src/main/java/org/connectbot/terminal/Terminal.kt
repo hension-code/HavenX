@@ -28,6 +28,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -63,6 +64,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -77,6 +79,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -101,6 +104,12 @@ private enum class GestureType {
     HandleDrag
 }
 
+private enum class HandleHit {
+    NONE,
+    START,
+    END
+}
+
 /**
  * The rate at which the cursor blinks in milliseconds when enabled.
  */
@@ -119,7 +128,7 @@ private const val MAGNIFIER_SIZE_DP = 100
 /**
  * How much to scale up the text in the magnifier loupe.
  */
-private const val MAGNIFIER_SCALE = 2.5f
+private const val MAGNIFIER_SCALE = 2.2f
 
 /**
  * Delay in milliseconds before showing the IME (Input Method Editor).
@@ -167,19 +176,26 @@ private val COPY_BUTTON_OFFSET = 48.dp
 private val SELECTION_HIGHLIGHT_COLOR = Color(0xFF4A90E2)
 
 /**
- * Touch radius in pixels for detecting selection handle touches.
+ * Density-independent touch radius for detecting selection handle touches.
  */
-private const val HANDLE_HIT_RADIUS = 50f
+private val HANDLE_HIT_RADIUS_DP = 32.dp
 
 /**
- * Vertical offset in dp to position the magnifier above the finger.
+ * Edge auto-scroll zone thresholds (in multiples of row height).
  */
-private val MAGNIFIER_VERTICAL_OFFSET = 40.dp
+private const val EDGE_SCROLL_OUTER_ROWS = 2.0f
+private const val EDGE_SCROLL_INNER_ROWS = 0.7f
 
 /**
- * Center offset multiplier for magnifier positioning.
+ * Throttled intervals for edge auto-scroll (slow near outer zone, faster at extreme edge).
  */
-private const val MAGNIFIER_CENTER_OFFSET_MULTIPLIER = 1.2f
+private const val EDGE_SCROLL_SLOW_INTERVAL_MS = 140L
+private const val EDGE_SCROLL_FAST_INTERVAL_MS = 70L
+
+/**
+ * Vertical offset in dp to position the magnifier clear of the finger.
+ */
+private val MAGNIFIER_VERTICAL_OFFSET = 48.dp
 
 /**
  * Border width for the magnifier loupe in dp.
@@ -189,7 +205,7 @@ private val MAGNIFIER_BORDER_WIDTH = 2.dp
 /**
  * Background alpha for the magnifier loupe (0.0 = transparent, 1.0 = opaque).
  */
-private const val MAGNIFIER_BACKGROUND_ALPHA = 0.9f
+private const val MAGNIFIER_BACKGROUND_ALPHA = 0.95f
 
 /**
  * Number of rows to display on each side of the touch point in the magnifier.
@@ -199,18 +215,30 @@ private const val MAGNIFIER_ROW_RANGE = 3
 /**
  * Width of selection handles (vertical bar with a grip dot) in dp.
  */
-private val SELECTION_HANDLE_WIDTH = 3.dp
+private val SELECTION_HANDLE_WIDTH = 2.dp
 
 /**
  * Radius of the grip dot at the outer end of each selection handle, in dp.
  */
-private val SELECTION_HANDLE_DOT_RADIUS = 6.dp
+private val SELECTION_HANDLE_DOT_RADIUS = 5.5.dp
 
 /**
- * How far the handle bar extends beyond the text row (above for the start
- * handle, below for the end handle), in dp.
+ * Clear gap between the text row edge and the selection handle grip dot, in dp,
+ * so the dot never overlaps characters.
  */
-private val SELECTION_HANDLE_EXTEND = 6.dp
+private val SELECTION_HANDLE_GAP = 2.dp
+
+/**
+ * Outline thickness around selection handles for light/dark theme contrast.
+ */
+private val SELECTION_HANDLE_OUTLINE_PAD = 0.75.dp
+
+/**
+ * Width and half-height of system back-gesture exclusion zones around edge handles.
+ * Two handles combined stay well under Android's 200dp per-edge limit.
+ */
+private val HANDLE_EXCLUSION_WIDTH = 48.dp
+private val HANDLE_EXCLUSION_HALF_HEIGHT = 40.dp
 
 /**
  * Alpha value for the block cursor.
@@ -299,7 +327,8 @@ fun Terminal(
     modifierManager: ModifierManager? = null,
     onSelectionControllerAvailable: ((SelectionController) -> Unit)? = null,
     onHyperlinkClick: (String) -> Unit = {},
-    onComposeControllerAvailable: ((ComposeController) -> Unit)? = null
+    onComposeControllerAvailable: ((ComposeController) -> Unit)? = null,
+    showFloatingCopyButton: Boolean = true
 ) {
     TerminalWithAccessibility(
         terminalEmulator = terminalEmulator,
@@ -319,7 +348,8 @@ fun Terminal(
         modifierManager = modifierManager,
         onSelectionControllerAvailable = onSelectionControllerAvailable,
         onHyperlinkClick = onHyperlinkClick,
-        onComposeControllerAvailable = onComposeControllerAvailable
+        onComposeControllerAvailable = onComposeControllerAvailable,
+        showFloatingCopyButton = showFloatingCopyButton
     )
 }
 
@@ -349,7 +379,8 @@ fun TerminalWithAccessibility(
     forceAccessibilityEnabled: Boolean? = null,
     onSelectionControllerAvailable: ((SelectionController) -> Unit)? = null,
     onHyperlinkClick: (String) -> Unit = {},
-    onComposeControllerAvailable: ((ComposeController) -> Unit)? = null
+    onComposeControllerAvailable: ((ComposeController) -> Unit)? = null,
+    showFloatingCopyButton: Boolean = true
 ) {
     if (terminalEmulator !is TerminalEmulatorImpl) {
         Box(
@@ -364,6 +395,7 @@ fun TerminalWithAccessibility(
 
     val density = LocalDensity.current
     val clipboardManager = LocalClipboardManager.current
+    val hapticFeedback = LocalHapticFeedback.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
     // Track accessibility state - only enable accessibility features when needed
@@ -567,6 +599,28 @@ fun TerminalWithAccessibility(
                     selectionManager.clearSelection()
                 }
                 return text
+            }
+
+            override fun getSelectedText(): String {
+                return selectionManager.getSelectedText(screenState.snapshot, screenState.scrollbackPosition)
+            }
+
+            override fun moveStartAnchor(dRow: Int, dCol: Int) {
+                val minRow = -(screenState.snapshot.scrollback.size - screenState.scrollbackPosition)
+                val maxRow = screenState.snapshot.rows - 1 + screenState.scrollbackPosition
+                val maxCol = (screenState.snapshot.cols - 1).coerceAtLeast(0)
+                selectionManager.moveStartAnchor(dRow, dCol, minRow, maxRow, maxCol)
+            }
+
+            override fun moveEndAnchor(dRow: Int, dCol: Int) {
+                val minRow = -(screenState.snapshot.scrollback.size - screenState.scrollbackPosition)
+                val maxRow = screenState.snapshot.rows - 1 + screenState.scrollbackPosition
+                val maxCol = (screenState.snapshot.cols - 1).coerceAtLeast(0)
+                selectionManager.moveEndAnchor(dRow, dCol, minRow, maxRow, maxCol)
+            }
+
+            override fun getSelectionData(): SelectionData? {
+                return selectionManager.getSelectionData(screenState.snapshot, screenState.scrollbackPosition)
             }
 
             override fun clearSelection() {
@@ -780,6 +834,48 @@ fun TerminalWithAccessibility(
             }).pointerInput(terminalEmulator, baseCharHeight) {
                 val touchSlopSquared =
                     viewConfiguration.touchSlop * viewConfiguration.touchSlop
+                val handleHitRadiusPx = with(density) { HANDLE_HIT_RADIUS_DP.toPx() }
+                val handleBarWidthPx = with(density) { SELECTION_HANDLE_WIDTH.toPx() }
+                val handleDotRadiusPx = with(density) { SELECTION_HANDLE_DOT_RADIUS.toPx() }
+                val handleGapPx = with(density) { SELECTION_HANDLE_GAP.toPx() }
+                val handleOutlinePadPx = with(density) { SELECTION_HANDLE_OUTLINE_PAD.toPx() }
+
+                fun computeEdgeScroll(touchY: Float, viewportHeightPx: Float): Pair<Int, Long> {
+                    val outerEdge = baseCharHeight * EDGE_SCROLL_OUTER_ROWS
+                    val innerEdge = baseCharHeight * EDGE_SCROLL_INNER_ROWS
+                    return when {
+                        touchY < outerEdge &&
+                            screenState.scrollbackPosition < screenState.snapshot.scrollback.size -> {
+                            val interval = if (touchY < innerEdge) {
+                                EDGE_SCROLL_FAST_INTERVAL_MS
+                            } else {
+                                EDGE_SCROLL_SLOW_INTERVAL_MS
+                            }
+                            1 to interval
+                        }
+                        touchY > viewportHeightPx - outerEdge &&
+                            screenState.scrollbackPosition > 0 -> {
+                            val interval = if (touchY > viewportHeightPx - innerEdge) {
+                                EDGE_SCROLL_FAST_INTERVAL_MS
+                            } else {
+                                EDGE_SCROLL_SLOW_INTERVAL_MS
+                            }
+                            -1 to interval
+                        }
+                        else -> 0 to EDGE_SCROLL_SLOW_INTERVAL_MS
+                    }
+                }
+
+                fun handleAnchorOffset(row: Int, col: Int, isEnd: Boolean): Offset {
+                    val clampedRow = row.coerceIn(0, (screenState.snapshot.rows - 1).coerceAtLeast(0))
+                    val line = screenState.getVisibleLine(clampedRow)
+                    val cellStartX = cellVisualX(line, col, baseCharWidth)
+                    val cellWidth = baseCharWidth * (line.cells.getOrNull(col)?.width?.coerceAtLeast(1) ?: 1)
+                    val x = if (isEnd) cellStartX + cellWidth else cellStartX
+                    val y = clampedRow * baseCharHeight + baseCharHeight / 2f
+                    return Offset(x, y)
+                }
+
                 fun handleTerminalTap(position: Offset) {
                     if (selectionManager.mode != SelectionMode.NONE) {
                         selectionManager.clearSelection()
@@ -816,32 +912,40 @@ fun TerminalWithAccessibility(
                         if (selectionManager.mode != SelectionMode.NONE && !selectionManager.isSelecting) {
                             val range = selectionManager.selectionRange
                             if (range != null) {
-                                val (touchingStart, touchingEnd) = isTouchingHandle(
-                                    down.position,
-                                    range,
-                                    screenState.getVisibleLine(range.startRow),
-                                    screenState.getVisibleLine(range.endRow),
-                                    baseCharWidth,
-                                    baseCharHeight
+                                val handleHit = findTouchedHandle(
+                                    touchPos = down.position,
+                                    range = range,
+                                    screenState = screenState,
+                                    viewportWidthPx = size.width.toFloat(),
+                                    viewportHeightPx = size.height.toFloat(),
+                                    charWidth = baseCharWidth,
+                                    charHeight = baseCharHeight,
+                                    hitRadiusPx = handleHitRadiusPx,
+                                    barWidthPx = handleBarWidthPx,
+                                    dotRadiusPx = handleDotRadiusPx,
+                                    gapPx = handleGapPx,
+                                    outlinePadPx = handleOutlinePadPx
                                 )
-                                if (touchingStart || touchingEnd) {
+                                if (handleHit != HandleHit.NONE) {
                                     gestureType = GestureType.HandleDrag
-                                    // Handle drag
+                                    selectionManager.normalizeRange()
+                                    var draggingStart = handleHit == HandleHit.START
+                                    val initialNorm = selectionManager.selectionRange!!
+
                                     showMagnifier = true
-                                    magnifierPosition = down.position
+                                    magnifierPosition = if (draggingStart) {
+                                        handleAnchorOffset(initialNorm.startRow, initialNorm.startCol, isEnd = false)
+                                    } else {
+                                        handleAnchorOffset(initialNorm.endRow, initialNorm.endCol, isEnd = true)
+                                    }
 
-                                    val viewportRows = screenState.snapshot.rows
-                                    val edgeThreshold = baseCharHeight * 1.5f
-                                    val edgeScrollInterval = 40L
-
-                                    // Track the finger Y across the drag so the
-                                    // edge-auto-scroll loop can use it even when the
-                                    // finger is held still at the viewport border.
                                     var lastTouchY = down.position.y
                                     var lastTouchX = down.position.x
+                                    var lastEdgeScrollMs = 0L
+                                    var lastRange = selectionManager.selectionRange
 
                                     while (true) {
-                                        val event = withTimeoutOrNull(edgeScrollInterval) {
+                                        val event = withTimeoutOrNull(40L) {
                                             awaitPointerEvent(PointerEventPass.Main)
                                         }
                                         val changes = event?.changes.orEmpty()
@@ -851,80 +955,114 @@ fun TerminalWithAccessibility(
                                             lastTouchX = active.position.x
                                             active.consume()
                                         }
-                                        // Stop when the dragged pointer is released.
                                         if (changes.isNotEmpty() && changes.all { !it.pressed }) break
 
-                                        // Edge auto-scroll: when the finger rests near the
-                                        // top/bottom of the viewport, scroll the terminal so
-                                        // content beyond the visible area can be selected.
-                                        val topEdge = edgeThreshold
-                                        val bottomEdge = terminalHeightPx - edgeThreshold
-                                        val scrollDir = when {
-                                            lastTouchY < topEdge &&
-                                                screenState.scrollbackPosition < screenState.snapshot.scrollback.size -> 1
-                                            lastTouchY > bottomEdge &&
-                                                screenState.scrollbackPosition > 0 -> -1
-                                            else -> 0
-                                        }
+                                        val viewportRows = screenState.snapshot.rows
+                                        val viewportHeightPx = viewportRows * baseCharHeight
 
-                                        if (scrollDir != 0) {
-                                            // Scroll one line. Viewport content shifts opposite
-                                            // to scrollDir, so the non-dragged anchor must move
-                                            // by scrollDir to keep pointing at the same content;
-                                            // the dragged anchor stays under the finger (clamped
-                                            // to the edge row), selecting the newly-scrolled-in
-                                            // content as the finger holds the border.
+                                        // Throttled two-speed edge auto-scroll so content beyond
+                                        // a single viewport can be selected cleanly without runaway speed.
+                                        val (scrollDir, scrollIntervalMs) = computeEdgeScroll(lastTouchY, viewportHeightPx)
+                                        val nowMs = System.currentTimeMillis()
+                                        if (scrollDir != 0 && nowMs - lastEdgeScrollMs >= scrollIntervalMs) {
                                             screenState.scrollBy(scrollDir)
-                                            val range = selectionManager.selectionRange
-                                            if (range != null) {
-                                                if (touchingStart) {
-                                                    val otherRow = (range.endRow + scrollDir)
-                                                        .coerceIn(0, viewportRows - 1)
-                                                    selectionManager.updateSelectionEnd(
-                                                        otherRow,
-                                                        range.endCol,
-                                                    )
+                                            lastEdgeScrollMs = nowMs
+                                            val minBufferViewportRow =
+                                                -(screenState.snapshot.scrollback.size - screenState.scrollbackPosition)
+                                            val maxBufferViewportRow =
+                                                viewportRows - 1 + screenState.scrollbackPosition
+                                            val cur = selectionManager.selectionRange
+                                            if (cur != null) {
+                                                if (draggingStart) {
+                                                    val shiftedEndRow = (cur.endRow + scrollDir)
+                                                        .coerceIn(minBufferViewportRow, maxBufferViewportRow)
+                                                    selectionManager.updateSelectionEnd(shiftedEndRow, cur.endCol)
                                                 } else {
-                                                    val otherRow = (range.startRow + scrollDir)
-                                                        .coerceIn(0, viewportRows - 1)
-                                                    selectionManager.updateSelectionStart(
-                                                        otherRow,
-                                                        range.startCol,
-                                                    )
+                                                    val shiftedStartRow = (cur.startRow + scrollDir)
+                                                        .coerceIn(minBufferViewportRow, maxBufferViewportRow)
+                                                    selectionManager.updateSelectionStart(shiftedStartRow, cur.startCol)
                                                 }
                                             }
                                         }
 
-                                        // Update the dragged anchor to the finger position.
+                                        // Update dragged anchor, automatically swapping roles if it crosses the other anchor.
                                         val newRow = (lastTouchY / baseCharHeight).toInt()
-                                            .coerceIn(0, viewportRows - 1)
+                                            .coerceIn(0, (viewportRows - 1).coerceAtLeast(0))
                                         val line = screenState.getVisibleLine(newRow)
-                                        if (touchingStart) {
-                                            // Start handle sits on a character's left edge.
-                                            val gap = cellGapIndexAtX(
-                                                line = line,
-                                                x = lastTouchX,
-                                                charWidth = baseCharWidth,
-                                                preferLeft = true,
-                                            ).coerceIn(0, line.cells.lastIndex)
-                                            selectionManager.updateSelectionStart(newRow, gap)
+                                        val cur = selectionManager.selectionRange ?: break
+
+                                        if (draggingStart) {
+                                            val newCol = if (line.cells.isEmpty()) {
+                                                0
+                                            } else {
+                                                cellGapIndexAtX(
+                                                    line = line,
+                                                    x = lastTouchX,
+                                                    charWidth = baseCharWidth,
+                                                    preferLeft = true,
+                                                ).coerceIn(0, line.cells.lastIndex)
+                                            }
+                                            if (newRow > cur.endRow || (newRow == cur.endRow && newCol > cur.endCol)) {
+                                                val swappedEndCol = if (line.cells.isEmpty()) {
+                                                    0
+                                                } else {
+                                                    (cellGapIndexAtX(
+                                                        line = line,
+                                                        x = lastTouchX,
+                                                        charWidth = baseCharWidth,
+                                                        preferLeft = false,
+                                                    ) - 1).coerceIn(0, line.cells.lastIndex)
+                                                }
+                                                selectionManager.updateSelectionRange(
+                                                    cur.endRow, cur.endCol, newRow, swappedEndCol
+                                                )
+                                                draggingStart = false
+                                                magnifierPosition = handleAnchorOffset(newRow, swappedEndCol, isEnd = true)
+                                            } else {
+                                                selectionManager.updateSelectionStart(newRow, newCol)
+                                                magnifierPosition = handleAnchorOffset(newRow, newCol, isEnd = false)
+                                            }
                                         } else {
-                                            // End handle sits on a character's right edge.
-                                            val gap = cellGapIndexAtX(
-                                                line = line,
-                                                x = lastTouchX,
-                                                charWidth = baseCharWidth,
-                                                preferLeft = false,
-                                            )
-                                            val endCol = (gap - 1).coerceAtLeast(0)
-                                            selectionManager.updateSelectionEnd(newRow, endCol)
+                                            val newCol = if (line.cells.isEmpty()) {
+                                                0
+                                            } else {
+                                                (cellGapIndexAtX(
+                                                    line = line,
+                                                    x = lastTouchX,
+                                                    charWidth = baseCharWidth,
+                                                    preferLeft = false,
+                                                ) - 1).coerceIn(0, line.cells.lastIndex)
+                                            }
+                                            if (newRow < cur.startRow || (newRow == cur.startRow && newCol < cur.startCol)) {
+                                                val swappedStartCol = if (line.cells.isEmpty()) {
+                                                    0
+                                                } else {
+                                                    cellGapIndexAtX(
+                                                        line = line,
+                                                        x = lastTouchX,
+                                                        charWidth = baseCharWidth,
+                                                        preferLeft = true,
+                                                    ).coerceIn(0, line.cells.lastIndex)
+                                                }
+                                                selectionManager.updateSelectionRange(
+                                                    newRow, swappedStartCol, cur.startRow, cur.startCol
+                                                )
+                                                draggingStart = true
+                                                magnifierPosition = handleAnchorOffset(newRow, swappedStartCol, isEnd = false)
+                                            } else {
+                                                selectionManager.updateSelectionEnd(newRow, newCol)
+                                                magnifierPosition = handleAnchorOffset(newRow, newCol, isEnd = true)
+                                            }
                                         }
 
-                                        magnifierPosition = Offset(lastTouchX, lastTouchY)
+                                        val updatedRange = selectionManager.selectionRange
+                                        if (updatedRange != lastRange) {
+                                            hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            lastRange = updatedRange
+                                        }
                                     }
 
                                     showMagnifier = false
-                                    // Don't auto-show menu again after dragging handle
                                     return@awaitEachGesture
                                 }
                             }
@@ -935,6 +1073,7 @@ fun TerminalWithAccessibility(
                         var longPressDetected = false
                         var movedBeyondTouchSlop = false
                         var gestureEnded = false
+                        var longPressAnchorRange: SelectionRange? = null
                         val longPressJob = launch {
                             delay(viewConfiguration.longPressTimeoutMillis)
                             // Only trigger long press if gesture is still undetermined AND still in progress
@@ -945,10 +1084,11 @@ fun TerminalWithAccessibility(
                             ) {
                                 longPressDetected = true
                                 gestureType = GestureType.Selection
+                                hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
 
                                 // Start selection
                                 val row = (down.position.y / baseCharHeight).toInt()
-                                    .coerceIn(0, screenState.snapshot.rows - 1)
+                                    .coerceIn(0, (screenState.snapshot.rows - 1).coerceAtLeast(0))
                                 val col = cellIndexAtX(
                                     line = screenState.getVisibleLine(row),
                                     x = down.position.x,
@@ -966,8 +1106,14 @@ fun TerminalWithAccessibility(
                                 selectionManager.expandSelectionToWord(
                                     screenState.getVisibleLine(row)
                                 )
+                                longPressAnchorRange = selectionManager.selectionRange?.normalized()
                                 showMagnifier = true
-                                magnifierPosition = down.position
+                                val anchor = longPressAnchorRange
+                                magnifierPosition = if (anchor != null) {
+                                    handleAnchorOffset(anchor.endRow, anchor.endCol, isEnd = true)
+                                } else {
+                                    down.position
+                                }
                             }
                         }
 
@@ -1043,58 +1189,43 @@ fun TerminalWithAccessibility(
                         velocityTracker.addPosition(down.uptimeMillis, down.position)
 
                         // 5. Event loop for single-touch gestures
+                        var lastSelectionTouchPos = down.position
+                        var lastSelectionEdgeScrollMs = 0L
+                        var lastSelectionRange = selectionManager.selectionRange
                         while (true) {
-                            val event: PointerEvent =
+                            val event: PointerEvent? = if (gestureType == GestureType.Selection) {
+                                withTimeoutOrNull(40L) {
+                                    awaitPointerEvent(PointerEventPass.Main)
+                                }
+                            } else {
                                 awaitPointerEvent(PointerEventPass.Main)
-                            if (event.changes.all { !it.pressed }) break
-
-                            val change = event.changes.first()
-                            velocityTracker.addPosition(
-                                change.uptimeMillis,
-                                change.position
-                            )
-                            val dragAmount = change.positionChange()
-
-                            // Determine gesture if still undetermined
-                            if (gestureType == GestureType.Undetermined && !longPressDetected) {
-                                val totalDrag = change.position - down.position
-                                if (totalDrag.getDistanceSquared() > touchSlopSquared) {
-                                    movedBeyondTouchSlop = true
-                                    longPressJob.cancel()
-                                    gestureType = GestureType.Scroll
-                                    // Clear any active selection when scrolling starts
-                                    if (selectionManager.mode != SelectionMode.NONE) {
-                                        selectionManager.clearSelection()
-                                    }
-                                }
                             }
+                            if (event != null && event.changes.all { !it.pressed }) break
 
-                            // Handle based on gesture type
-                            when (gestureType) {
-                                GestureType.Selection -> {
-                                    if (selectionManager.isSelecting) {
-                                        val dragRow =
-                                            (change.position.y / baseCharHeight).toInt()
-                                                .coerceIn(0, screenState.snapshot.rows - 1)
-                                        val dragLine = screenState.getVisibleLine(dragRow)
-                                        // Extend the end of the selection to a character
-                                        // gap so it aligns with the end handle.
-                                        val gap = cellGapIndexAtX(
-                                            line = dragLine,
-                                            x = change.position.x,
-                                            charWidth = baseCharWidth,
-                                            preferLeft = false,
-                                        )
-                                        val dragCol = (gap - 1).coerceAtLeast(0)
-                                        selectionManager.updateSelection(
-                                            dragRow,
-                                            dragCol
-                                        )
-                                        magnifierPosition = change.position
+                            val change = event?.changes?.firstOrNull()
+                            if (change != null) {
+                                lastSelectionTouchPos = change.position
+                                velocityTracker.addPosition(
+                                    change.uptimeMillis,
+                                    change.position
+                                )
+                                val dragAmount = change.positionChange()
+
+                                // Determine gesture if still undetermined
+                                if (gestureType == GestureType.Undetermined && !longPressDetected) {
+                                    val totalDrag = change.position - down.position
+                                    if (totalDrag.getDistanceSquared() > touchSlopSquared) {
+                                        movedBeyondTouchSlop = true
+                                        longPressJob.cancel()
+                                        gestureType = GestureType.Scroll
+                                        // Clear any active selection when scrolling starts
+                                        if (selectionManager.mode != SelectionMode.NONE) {
+                                            selectionManager.clearSelection()
+                                        }
                                     }
                                 }
 
-                                GestureType.Scroll -> {
+                                if (gestureType == GestureType.Scroll) {
                                     // Update scroll offset
                                     // Drag down (positive dragAmount.y) = view older content (increase scrollbackPosition)
                                     // Drag up (negative dragAmount.y) = view newer content (decrease scrollbackPosition)
@@ -1110,10 +1241,112 @@ fun TerminalWithAccessibility(
                                     screenState.scrollBy(scrolledLines - screenState.scrollbackPosition)
                                 }
 
-                                else -> {}
+                                change.consume()
                             }
 
-                            change.consume()
+                            if (gestureType == GestureType.Selection && selectionManager.isSelecting) {
+                                val viewportRows = screenState.snapshot.rows
+                                val viewportHeightPx = viewportRows * baseCharHeight
+
+                                // Edge auto-scroll during direct long-press drag
+                                val (scrollDir, scrollIntervalMs) = computeEdgeScroll(
+                                    lastSelectionTouchPos.y,
+                                    viewportHeightPx
+                                )
+                                val nowMs = System.currentTimeMillis()
+                                if (scrollDir != 0 && nowMs - lastSelectionEdgeScrollMs >= scrollIntervalMs) {
+                                    screenState.scrollBy(scrollDir)
+                                    lastSelectionEdgeScrollMs = nowMs
+                                    val minBufferViewportRow =
+                                        -(screenState.snapshot.scrollback.size - screenState.scrollbackPosition)
+                                    val maxBufferViewportRow =
+                                        viewportRows - 1 + screenState.scrollbackPosition
+                                    longPressAnchorRange = longPressAnchorRange?.let { a ->
+                                        a.copy(
+                                            startRow = (a.startRow + scrollDir)
+                                                .coerceIn(minBufferViewportRow, maxBufferViewportRow),
+                                            endRow = (a.endRow + scrollDir)
+                                                .coerceIn(minBufferViewportRow, maxBufferViewportRow)
+                                        )
+                                    }
+                                }
+
+                                val dragRow = (lastSelectionTouchPos.y / baseCharHeight).toInt()
+                                    .coerceIn(0, (viewportRows - 1).coerceAtLeast(0))
+                                val dragLine = screenState.getVisibleLine(dragRow)
+                                val probeCol = cellIndexAtX(
+                                    line = dragLine,
+                                    x = lastSelectionTouchPos.x,
+                                    charWidth = baseCharWidth,
+                                )
+                                val anchor = longPressAnchorRange
+                                if (anchor != null) {
+                                    when {
+                                        dragRow < anchor.startRow ||
+                                            (dragRow == anchor.startRow && probeCol < anchor.startCol) -> {
+                                            val startCol = if (dragLine.cells.isEmpty()) {
+                                                0
+                                            } else {
+                                                cellGapIndexAtX(
+                                                    line = dragLine,
+                                                    x = lastSelectionTouchPos.x,
+                                                    charWidth = baseCharWidth,
+                                                    preferLeft = true,
+                                                ).coerceIn(0, dragLine.cells.lastIndex)
+                                            }
+                                            selectionManager.updateSelectionRange(
+                                                dragRow, startCol, anchor.endRow, anchor.endCol
+                                            )
+                                            magnifierPosition = handleAnchorOffset(dragRow, startCol, isEnd = false)
+                                        }
+                                        dragRow > anchor.endRow ||
+                                            (dragRow == anchor.endRow && probeCol > anchor.endCol) -> {
+                                            val endCol = if (dragLine.cells.isEmpty()) {
+                                                0
+                                            } else {
+                                                (cellGapIndexAtX(
+                                                    line = dragLine,
+                                                    x = lastSelectionTouchPos.x,
+                                                    charWidth = baseCharWidth,
+                                                    preferLeft = false,
+                                                ) - 1).coerceIn(0, dragLine.cells.lastIndex)
+                                            }
+                                            selectionManager.updateSelectionRange(
+                                                anchor.startRow, anchor.startCol, dragRow, endCol
+                                            )
+                                            magnifierPosition = handleAnchorOffset(dragRow, endCol, isEnd = true)
+                                        }
+                                        else -> {
+                                            selectionManager.updateSelectionRange(
+                                                anchor.startRow, anchor.startCol, anchor.endRow, anchor.endCol
+                                            )
+                                            magnifierPosition = Offset(
+                                                lastSelectionTouchPos.x,
+                                                dragRow * baseCharHeight + baseCharHeight / 2f
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    val endCol = if (dragLine.cells.isEmpty()) {
+                                        0
+                                    } else {
+                                        (cellGapIndexAtX(
+                                            line = dragLine,
+                                            x = lastSelectionTouchPos.x,
+                                            charWidth = baseCharWidth,
+                                            preferLeft = false,
+                                        ) - 1).coerceIn(0, dragLine.cells.lastIndex)
+                                    }
+                                    selectionManager.updateSelection(dragRow, endCol)
+                                    magnifierPosition = handleAnchorOffset(dragRow, endCol, isEnd = true)
+                                }
+
+                                val updatedRange = selectionManager.selectionRange
+                                if (updatedRange != lastSelectionRange) {
+                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    lastSelectionRange = updatedRange
+                                }
+                            }
                         }
 
                         // 6. Gesture ended - cleanup
@@ -1229,33 +1462,39 @@ fun TerminalWithAccessibility(
                     )
                 }
 
-                // Draw selection handles
+                // Draw selection handles (only for anchors currently inside the visible viewport)
                 if (selectionManager.mode != SelectionMode.NONE && !selectionManager.isSelecting) {
                     val range = selectionManager.selectionRange
                     if (range != null) {
+                        val visibleRows = 0 until screenState.snapshot.rows
+
                         // Start handle
                         val startPosition = range.getStartPosition()
-                        drawSelectionHandle(
-                            line = screenState.getVisibleLine(startPosition.first),
-                            row = startPosition.first,
-                            col = startPosition.second,
-                            charWidth = baseCharWidth,
-                            charHeight = baseCharHeight,
-                            pointingDown = false,
-                            isEnd = false,
-                        )
+                        if (startPosition.first in visibleRows) {
+                            drawSelectionHandle(
+                                line = screenState.getVisibleLine(startPosition.first),
+                                row = startPosition.first,
+                                col = startPosition.second,
+                                charWidth = baseCharWidth,
+                                charHeight = baseCharHeight,
+                                pointingDown = false,
+                                isEnd = false,
+                            )
+                        }
 
                         // End handle
                         val endPosition = range.getEndPosition()
-                        drawSelectionHandle(
-                            line = screenState.getVisibleLine(endPosition.first),
-                            row = endPosition.first,
-                            col = endPosition.second,
-                            charWidth = baseCharWidth,
-                            charHeight = baseCharHeight,
-                            pointingDown = true,
-                            isEnd = true,
-                        )
+                        if (endPosition.first in visibleRows) {
+                            drawSelectionHandle(
+                                line = screenState.getVisibleLine(endPosition.first),
+                                row = endPosition.first,
+                                col = endPosition.second,
+                                charWidth = baseCharWidth,
+                                charHeight = baseCharHeight,
+                                pointingDown = true,
+                                isEnd = true,
+                            )
+                        }
                     }
                 }
             }
@@ -1282,10 +1521,81 @@ fun TerminalWithAccessibility(
             }
         }
 
+        // Exclude edge selection handles from Android's system back swipe gesture
+        // so dragging a handle on a full-width line doesn't trigger navigation back.
+        if (selectionManager.mode != SelectionMode.NONE && !selectionManager.isSelecting &&
+            availableWidth > 0 && availableHeight > 0
+        ) {
+            val range = selectionManager.selectionRange
+            if (range != null) {
+                val visibleRows = 0 until screenState.snapshot.rows
+                val exclusionWidthPx = with(density) { HANDLE_EXCLUSION_WIDTH.toPx() }
+                val exclusionHalfHeightPx = with(density) { HANDLE_EXCLUSION_HALF_HEIGHT.toPx() }
+                val widthF = availableWidth.toFloat()
+                val heightF = availableHeight.toFloat()
+
+                val startPos = range.getStartPosition()
+                if (startPos.first in visibleRows) {
+                    val startX = cellVisualX(screenState.getVisibleLine(startPos.first), startPos.second, baseCharWidth)
+                    val startY = startPos.first * baseCharHeight + baseCharHeight / 2f
+                    val nearLeft = startX < exclusionWidthPx
+                    val nearRight = startX > widthF - exclusionWidthPx
+                    if (nearLeft || nearRight) {
+                        val left = if (nearLeft) 0f else (widthF - exclusionWidthPx).coerceAtLeast(0f)
+                        val right = if (nearLeft) exclusionWidthPx.coerceAtMost(widthF) else widthF
+                        val top = (startY - exclusionHalfHeightPx).coerceIn(0f, heightF)
+                        val bottom = (startY + exclusionHalfHeightPx).coerceIn(top, heightF)
+                        Box(
+                            modifier = Modifier
+                                .offset(
+                                    x = with(density) { left.toDp() },
+                                    y = with(density) { top.toDp() }
+                                )
+                                .size(
+                                    width = with(density) { (right - left).toDp() },
+                                    height = with(density) { (bottom - top).toDp() }
+                                )
+                                .systemGestureExclusion()
+                        )
+                    }
+                }
+
+                val endPos = range.getEndPosition()
+                if (endPos.first in visibleRows) {
+                    val endLine = screenState.getVisibleLine(endPos.first)
+                    val endCellW = baseCharWidth * (endLine.cells.getOrNull(endPos.second)?.width?.coerceAtLeast(1) ?: 1)
+                    val endX = cellVisualX(endLine, endPos.second, baseCharWidth) + endCellW
+                    val endY = endPos.first * baseCharHeight + baseCharHeight / 2f
+                    val nearLeft = endX < exclusionWidthPx
+                    val nearRight = endX > widthF - exclusionWidthPx
+                    if (nearLeft || nearRight) {
+                        val left = if (nearLeft) 0f else (widthF - exclusionWidthPx).coerceAtLeast(0f)
+                        val right = if (nearLeft) exclusionWidthPx.coerceAtMost(widthF) else widthF
+                        val top = (endY - exclusionHalfHeightPx).coerceIn(0f, heightF)
+                        val bottom = (endY + exclusionHalfHeightPx).coerceIn(top, heightF)
+                        Box(
+                            modifier = Modifier
+                                .offset(
+                                    x = with(density) { left.toDp() },
+                                    y = with(density) { top.toDp() }
+                                )
+                                .size(
+                                    width = with(density) { (right - left).toDp() },
+                                    height = with(density) { (bottom - top).toDp() }
+                                )
+                                .systemGestureExclusion()
+                        )
+                    }
+                }
+            }
+        }
+
         // Magnifying glass
         if (showMagnifier) {
             MagnifyingGlass(
                 position = magnifierPosition,
+                availableWidth = availableWidth,
+                availableHeight = availableHeight,
                 screenState = screenState,
                 baseCharWidth = baseCharWidth,
                 baseCharHeight = baseCharHeight,
@@ -1297,18 +1607,20 @@ fun TerminalWithAccessibility(
             )
         }
 
-        // Copy button when text is selected
-        if (selectionManager.mode != SelectionMode.NONE && !selectionManager.isSelecting) {
+        // Copy button when text is selected (optional; host apps with their own toolbar can disable it)
+        if (showFloatingCopyButton && selectionManager.mode != SelectionMode.NONE && !selectionManager.isSelecting) {
             val range = selectionManager.selectionRange
             if (range != null) {
-                // Position copy button above the selection
                 val endPosition = range.getEndPosition()
-                val buttonX = cellVisualX(
-                    line = screenState.getVisibleLine(endPosition.first),
+                val clampedRow = endPosition.first.coerceIn(0, (screenState.snapshot.rows - 1).coerceAtLeast(0))
+                val buttonSizePx = with(density) { COPY_BUTTON_SIZE.toPx() }
+                val rawButtonX = cellVisualX(
+                    line = screenState.getVisibleLine(clampedRow),
                     index = endPosition.second,
                     charWidth = baseCharWidth,
                 )
-                val buttonY = endPosition.first * baseCharHeight - with(density) { COPY_BUTTON_OFFSET.toPx() }
+                val buttonX = rawButtonX.coerceIn(0f, (availableWidth - buttonSizePx).coerceAtLeast(0f))
+                val buttonY = clampedRow * baseCharHeight - with(density) { COPY_BUTTON_OFFSET.toPx() }
 
                 Box(
                     modifier = Modifier
@@ -1541,44 +1853,80 @@ private fun DrawScope.drawCurlyUnderline(
 }
 
 /**
- * Check if a touch position is near a selection handle.
- *
- * Each handle is a vertical bar sitting on a character column edge (start
- * handle points up from the row top, end handle points down from the row
- * bottom). The hit box is a rectangle centered horizontally on the handle
- * with generous width so horizontal drags are easy to grab, and vertically
- * covers the bar plus its overhang.
- *
- * Returns (touchingStart, touchingEnd).
+ * Check if a touch position hits either selection handle, using normalized
+ * handle positions (matching [drawSelectionHandle]) and density-independent hit bounds.
+ * When both handles are within hit range, picks the one whose grip dot is closer.
  */
-private fun isTouchingHandle(
+private fun findTouchedHandle(
     touchPos: Offset,
     range: SelectionRange,
-    startLine: TerminalLine,
-    endLine: TerminalLine,
+    screenState: TerminalScreenState,
+    viewportWidthPx: Float,
+    viewportHeightPx: Float,
     charWidth: Float,
     charHeight: Float,
-    hitRadius: Float = HANDLE_HIT_RADIUS
-): Pair<Boolean, Boolean> {
-    val startX = cellVisualX(startLine, range.startCol, charWidth)
-    // End handle sits on the right edge of the last selected cell.
-    val endCellWidth = charWidth * (endLine.cells.getOrNull(range.endCol)?.width?.coerceAtLeast(1) ?: 1)
-    val endX = cellVisualX(endLine, range.endCol, charWidth) + endCellWidth
+    hitRadiusPx: Float,
+    barWidthPx: Float,
+    dotRadiusPx: Float,
+    gapPx: Float,
+    outlinePadPx: Float
+): HandleHit {
+    val visibleRows = 0 until screenState.snapshot.rows
+    val (startRow, startCol) = range.getStartPosition()
+    val (endRow, endCol) = range.getEndPosition()
+    val minDotX = dotRadiusPx + outlinePadPx
+    val maxDotX = (viewportWidthPx - dotRadiusPx - outlinePadPx).coerceAtLeast(minDotX)
+    val minDotY = dotRadiusPx + outlinePadPx
+    val maxDotY = (viewportHeightPx - dotRadiusPx - outlinePadPx).coerceAtLeast(minDotY)
 
-    // Start handle anchor: top of its row (bar extends upward).
-    val startCenterY = range.startRow * charHeight
-    // End handle anchor: bottom of its row (bar extends downward).
-    val endCenterY = range.endRow * charHeight + charHeight
-
-    fun near(handleX: Float, handleY: Float): Boolean {
-        // Wide horizontal tolerance (left/right drag is the common action),
-        // vertical tolerance scaled to row height plus the handle overhang.
-        val dx = kotlin.math.abs(touchPos.x - handleX)
-        val dy = kotlin.math.abs(touchPos.y - handleY)
-        return dx < hitRadius && dy < hitRadius + charHeight
+    var startDistSq: Float? = null
+    if (startRow in visibleRows) {
+        val startLine = screenState.getVisibleLine(startRow)
+        val edgeX = cellVisualX(startLine, startCol, charWidth)
+        val barLeft = (edgeX - barWidthPx).coerceAtLeast(0f)
+        val barCenterX = barLeft + barWidthPx / 2f
+        val dotCenterX = barCenterX.coerceIn(minDotX, maxDotX)
+        val charY = startRow * charHeight
+        val dotCenterY = (charY - gapPx - dotRadiusPx).coerceAtLeast(minDotY)
+        val barTop = minOf(dotCenterY - dotRadiusPx, charY)
+        val barBottom = charY + charHeight
+        if (kotlin.math.abs(touchPos.x - dotCenterX) <= hitRadiusPx &&
+            touchPos.y in (barTop - hitRadiusPx * 0.6f)..(barBottom + hitRadiusPx * 0.4f)
+        ) {
+            val dx = touchPos.x - dotCenterX
+            val dy = touchPos.y - dotCenterY
+            startDistSq = dx * dx + dy * dy
+        }
     }
 
-    return Pair(near(startX, startCenterY), near(endX, endCenterY))
+    var endDistSq: Float? = null
+    if (endRow in visibleRows) {
+        val endLine = screenState.getVisibleLine(endRow)
+        val endCellWidth = charWidth * (endLine.cells.getOrNull(endCol)?.width?.coerceAtLeast(1) ?: 1)
+        val edgeX = cellVisualX(endLine, endCol, charWidth) + endCellWidth
+        val barLeft = edgeX.coerceAtMost((viewportWidthPx - barWidthPx).coerceAtLeast(0f))
+        val barCenterX = barLeft + barWidthPx / 2f
+        val dotCenterX = barCenterX.coerceIn(minDotX, maxDotX)
+        val charY = endRow * charHeight
+        val dotCenterY = (charY + charHeight + gapPx + dotRadiusPx).coerceAtMost(maxDotY)
+        val barTop = charY
+        val barBottom = maxOf(dotCenterY + dotRadiusPx, charY + charHeight)
+        if (kotlin.math.abs(touchPos.x - dotCenterX) <= hitRadiusPx &&
+            touchPos.y in (barTop - hitRadiusPx * 0.4f)..(barBottom + hitRadiusPx * 0.6f)
+        ) {
+            val dx = touchPos.x - dotCenterX
+            val dy = touchPos.y - dotCenterY
+            endDistSq = dx * dx + dy * dy
+        }
+    }
+
+    return when {
+        startDistSq != null && endDistSq != null ->
+            if (startDistSq <= endDistSq) HandleHit.START else HandleHit.END
+        startDistSq != null -> HandleHit.START
+        endDistSq != null -> HandleHit.END
+        else -> HandleHit.NONE
+    }
 }
 
 private fun cellIndexAtX(
@@ -1655,6 +2003,8 @@ private fun cellVisualX(
 @Composable
 private fun MagnifyingGlass(
     position: Offset,
+    availableWidth: Int,
+    availableHeight: Int,
     screenState: TerminalScreenState,
     baseCharWidth: Float,
     baseCharHeight: Float,
@@ -1668,18 +2018,20 @@ private fun MagnifyingGlass(
     val magnifierScale = MAGNIFIER_SCALE
     val density = LocalDensity.current
     val magnifierSizePx = with(density) { magnifierSize.toPx() }
-
-    // Position magnifying glass well above the finger (so it's visible)
     val verticalOffset = with(density) { MAGNIFIER_VERTICAL_OFFSET.toPx() }
-    val magnifierPos = Offset(
-        x = (position.x - magnifierSizePx / 2).coerceIn(0f, Float.MAX_VALUE),
-        y = (position.y - verticalOffset - magnifierSizePx).coerceAtLeast(0f)
-    )
 
-    // The actual touch point that should be centered in the magnifier
-    val centerOffset = Offset(
-        x = position.x - (magnifierSizePx / magnifierScale) * MAGNIFIER_CENTER_OFFSET_MULTIPLIER,
-        y = position.y - (magnifierSizePx / magnifierScale) * MAGNIFIER_CENTER_OFFSET_MULTIPLIER,
+    // Keep loupe within horizontal bounds; flip below the finger near the top edge.
+    val maxX = (availableWidth - magnifierSizePx).coerceAtLeast(0f)
+    val maxY = (availableHeight - magnifierSizePx).coerceAtLeast(0f)
+    val aboveY = position.y - verticalOffset - magnifierSizePx
+    val loupeY = if (aboveY >= 0f) {
+        aboveY
+    } else {
+        (position.y + verticalOffset).coerceIn(0f, maxY)
+    }
+    val magnifierPos = Offset(
+        x = (position.x - magnifierSizePx / 2f).coerceIn(0f, maxX),
+        y = loupeY
     )
 
     Box(
@@ -1691,31 +2043,32 @@ private fun MagnifyingGlass(
             .size(magnifierSize)
             .border(
                 width = MAGNIFIER_BORDER_WIDTH,
-                color = Color.Gray,
+                color = SELECTION_HIGHLIGHT_COLOR,
                 shape = CircleShape
             )
             .background(
-                color = Color.White.copy(alpha = MAGNIFIER_BACKGROUND_ALPHA),
+                color = backgroundColor.copy(alpha = MAGNIFIER_BACKGROUND_ALPHA),
                 shape = CircleShape
             )
             .clip(CircleShape)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            // Fill background
             drawRect(
                 color = backgroundColor,
                 size = size
             )
 
-            // Apply magnification and translate to center the touch point
-            translate(-centerOffset.x * magnifierScale, -centerOffset.y * magnifierScale) {
-                scale(magnifierScale, magnifierScale) {
-                    // Calculate which rows to draw
-                    val centerRow = (position.y / baseCharHeight).toInt().coerceIn(0, screenState.snapshot.rows - 1)
+            // Center `position` exactly at (size.width / 2, size.height / 2) using origin pivot.
+            val tx = size.width / 2f - position.x * magnifierScale
+            val ty = size.height / 2f - position.y * magnifierScale
+            translate(tx, ty) {
+                scale(magnifierScale, magnifierScale, pivot = Offset.Zero) {
+                    val centerRow = (position.y / baseCharHeight).toInt()
+                        .coerceIn(0, (screenState.snapshot.rows - 1).coerceAtLeast(0))
 
-                    // Draw a few rows around the touch point
                     for (rowOffset in -MAGNIFIER_ROW_RANGE..MAGNIFIER_ROW_RANGE) {
-                        val row = (centerRow + rowOffset).coerceIn(0, screenState.snapshot.rows - 1)
+                        val row = centerRow + rowOffset
+                        if (row !in 0 until screenState.snapshot.rows) continue
                         val line = screenState.getVisibleLine(row)
                         drawLine(
                             line = line,
@@ -1731,17 +2084,27 @@ private fun MagnifyingGlass(
                     }
                 }
             }
+
+            // Hairline indicator marking the exact character boundary at the center of the loupe.
+            drawLine(
+                color = SELECTION_HIGHLIGHT_COLOR.copy(alpha = 0.85f),
+                start = Offset(size.width / 2f, size.height * 0.18f),
+                end = Offset(size.width / 2f, size.height * 0.82f),
+                strokeWidth = 1.5.dp.toPx()
+            )
         }
     }
 }
 
 /**
- * Draw a selection handle as a thin vertical bar with a grip dot at the outer
- * end. The bar sits on a character gap: the start handle on the selected
- * first cell's left edge, the end handle on the selected last cell's right
- * edge — so the handles bracket the highlighted text exactly. The start
- * handle points up (extends above the row), the end handle points down.
- * This shape is easier to grab and drag horizontally than a round ball.
+ * Draw a selection handle as a thin vertical bar with a grip dot positioned
+ * completely outside the selected characters so glyphs are never obscured:
+ * - Start handle bar sits flush to the left (outer) side of the first selected cell,
+ *   with its grip dot above the row with a clear gap.
+ * - End handle bar sits flush to the right (outer) side of the last selected cell,
+ *   with its grip dot below the row with a clear gap.
+ * Grip dots are clamped inside the viewport bounds so handles on full-width lines
+ * remain fully visible and easy to grab without triggering edge navigation gestures.
  */
 private fun DrawScope.drawSelectionHandle(
     line: TerminalLine,
@@ -1755,37 +2118,66 @@ private fun DrawScope.drawSelectionHandle(
 ) {
     val barWidth = SELECTION_HANDLE_WIDTH.toPx()
     val dotRadius = SELECTION_HANDLE_DOT_RADIUS.toPx()
-    val extend = SELECTION_HANDLE_EXTEND.toPx()
+    val gap = SELECTION_HANDLE_GAP.toPx()
+    val outlinePad = SELECTION_HANDLE_OUTLINE_PAD.toPx()
+    val outlineColor = Color.Black.copy(alpha = 0.55f)
 
-    // Start handle sits on the left edge of the first selected cell;
-    // end handle sits on the right edge of the last selected cell.
+    // Align the bar to the outer side of the selected text so it doesn't cover glyphs.
     val cellStartX = cellVisualX(line, col, charWidth)
     val cellWidth = charWidth * (line.cells.getOrNull(col)?.width?.coerceAtLeast(1) ?: 1)
-    val centerX = if (isEnd) cellStartX + cellWidth else cellStartX
+    val edgeX = if (isEnd) cellStartX + cellWidth else cellStartX
+    val barLeft = if (isEnd) {
+        edgeX.coerceAtMost((size.width - barWidth).coerceAtLeast(0f))
+    } else {
+        (edgeX - barWidth).coerceAtLeast(0f)
+    }
+    val barCenterX = barLeft + barWidth / 2f
+
+    // Keep the grip dot fully inside the viewport when the handle is at the screen edge.
+    val minDotX = dotRadius + outlinePad
+    val maxDotX = (size.width - dotRadius - outlinePad).coerceAtLeast(minDotX)
+    val dotCenterX = barCenterX.coerceIn(minDotX, maxDotX)
 
     val charY = row * charHeight
-
-    // Bar spans the full row height plus a short overhang outward.
-    val barLeft = centerX - barWidth / 2
-    val (barTop, barBottom) = if (pointingDown) {
-        charY to (charY + charHeight + extend)
+    val minDotY = dotRadius + outlinePad
+    val maxDotY = (size.height - dotRadius - outlinePad).coerceAtLeast(minDotY)
+    val dotCenterY = if (pointingDown) {
+        (charY + charHeight + gap + dotRadius).coerceAtMost(maxDotY)
     } else {
-        (charY - extend) to (charY + charHeight)
+        (charY - gap - dotRadius).coerceAtLeast(minDotY)
     }
 
+    val (barTop, barBottom) = if (pointingDown) {
+        charY to maxOf(dotCenterY, charY + charHeight)
+    } else {
+        minOf(dotCenterY, charY) to (charY + charHeight)
+    }
+
+    // Dark outline for high contrast on light backgrounds
+    val outlineBarWidth = barWidth + outlinePad * 2
+    drawRoundRect(
+        color = outlineColor,
+        topLeft = Offset(barLeft - outlinePad, barTop - outlinePad),
+        size = Size(outlineBarWidth, (barBottom - barTop) + outlinePad * 2),
+        cornerRadius = androidx.compose.ui.geometry.CornerRadius(outlineBarWidth / 2, outlineBarWidth / 2),
+    )
+    drawCircle(
+        color = outlineColor,
+        radius = dotRadius + outlinePad,
+        center = Offset(dotCenterX, dotCenterY),
+    )
+
+    // Foreground handle bar and grip dot
     drawRoundRect(
         color = color,
         topLeft = Offset(barLeft, barTop),
         size = Size(barWidth, barBottom - barTop),
         cornerRadius = androidx.compose.ui.geometry.CornerRadius(barWidth / 2, barWidth / 2),
     )
-
-    // Grip dot at the outer end to signal the drag point.
-    val dotCenterY = if (pointingDown) barBottom else barTop
     drawCircle(
         color = color,
         radius = dotRadius,
-        center = Offset(centerX, dotCenterY),
+        center = Offset(dotCenterX, dotCenterY),
     )
 }
 

@@ -16,6 +16,7 @@
  */
 package org.connectbot.terminal
 
+import androidx.compose.ui.graphics.Color
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -366,5 +367,162 @@ class SelectionManagerTest {
         // Clear it
         selectionManager.clearSelection()
         assertEquals(SelectionMode.NONE, selectionManager.mode)
+    }
+
+    @Test
+    fun testMultiLineBlockCopyWhenStartColGreaterThanEndCol() {
+        val snapshot = createSnapshotFromLines(
+            screenTexts = listOf(
+                "0123456789",
+                "abcdefghij",
+                "ABCDEFGHIJ"
+            )
+        )
+        // Select from row 0 col 7 ("789") through row 2 col 2 ("ABC")
+        selectionManager.startSelection(0, 7, SelectionMode.BLOCK)
+        selectionManager.updateSelection(2, 2)
+        selectionManager.endSelection()
+
+        val text = selectionManager.getSelectedText(snapshot, scrollbackPosition = 0)
+        assertEquals("789\nabcdefghij\nABC", text)
+    }
+
+    @Test
+    fun testReversedMultiLineSelectionCopyAndNormalize() {
+        val snapshot = createSnapshotFromLines(
+            screenTexts = listOf(
+                "hello world",
+                "second line"
+            )
+        )
+        // Reversed: start at bottom-left, end at top-right
+        selectionManager.startSelection(1, 5, SelectionMode.BLOCK)
+        selectionManager.updateSelection(0, 6)
+        selectionManager.endSelection()
+
+        assertEquals("world\nsecond", selectionManager.getSelectedText(snapshot))
+
+        selectionManager.normalizeRange()
+        val norm = selectionManager.selectionRange!!
+        assertEquals(0, norm.startRow)
+        assertEquals(6, norm.startCol)
+        assertEquals(1, norm.endRow)
+        assertEquals(5, norm.endCol)
+    }
+
+    @Test
+    fun testPartialScrollbackAndMultiScreenSelection() {
+        val snapshot = createSnapshotFromLines(
+            scrollbackTexts = listOf("hist-0", "hist-1", "hist-2", "hist-3"),
+            screenTexts = listOf("scr-0", "scr-1", "scr-2")
+        )
+        // Scrolled back 2 lines: viewport row 0=hist-2, 1=hist-3, 2=scr-0
+        // Selection spans from viewport row -1 (hist-1, scrolled off top) to row 3 (scr-1, scrolled off bottom)
+        selectionManager.startSelection(-1, 0, SelectionMode.BLOCK)
+        selectionManager.updateSelection(3, 4)
+        selectionManager.endSelection()
+
+        val text = selectionManager.getSelectedText(snapshot, scrollbackPosition = 2)
+        assertEquals("hist-1\nhist-2\nhist-3\nscr-0\nscr-1", text)
+    }
+
+    @Test
+    fun testSoftWrapPreservesTrailingSpaceAndJoinsLines() {
+        val snapshot = createSnapshotFromLines(
+            screenTexts = listOf("echo hello ", "world"),
+            softWrappedRows = setOf(0)
+        )
+        selectionManager.startSelection(0, 0, SelectionMode.BLOCK)
+        selectionManager.updateSelection(1, 4)
+        selectionManager.endSelection()
+
+        assertEquals("echo hello world", selectionManager.getSelectedText(snapshot))
+    }
+
+    @Test
+    fun testNullCellsSanitizedAndLeadingIndentPreserved() {
+        val line = TerminalLine(
+            row = 0,
+            cells = listOf(' ', ' ', 'x', '\u0000', 'y', '\u0000', '\u0000').map { ch ->
+                TerminalLine.Cell(char = ch, fgColor = Color.White, bgColor = Color.Black)
+            }
+        )
+        val snapshot = TerminalSnapshot(
+            lines = listOf(line),
+            scrollback = emptyList(),
+            cursorRow = 0,
+            cursorCol = 0,
+            cursorVisible = true,
+            cursorBlink = false,
+            cursorShape = CursorShape.BLOCK,
+            terminalTitle = "",
+            rows = 1,
+            cols = 7,
+            timestamp = 0L,
+            sequenceNumber = 0L
+        )
+        selectionManager.startSelection(0, 0, SelectionMode.BLOCK)
+        selectionManager.updateSelection(0, 6)
+        selectionManager.endSelection()
+
+        val text = selectionManager.getSelectedText(snapshot)
+        assertEquals("  x y", text)
+        assertFalse(text.contains('\u0000'))
+    }
+
+    @Test
+    fun testMoveAnchorsClampAndWrapAcrossLines() {
+        selectionManager.startSelection(0, 0, SelectionMode.BLOCK)
+        selectionManager.updateSelection(1, 9)
+        selectionManager.endSelection()
+
+        // Clamped at top-left boundary
+        selectionManager.moveStartAnchor(dRow = -1, dCol = -1, minRow = 0, maxRow = 5, maxCol = 9)
+        assertEquals(0, selectionManager.selectionRange!!.startRow)
+        assertEquals(0, selectionManager.selectionRange!!.startCol)
+
+        // Wrap end anchor right from col 9 -> row 2 col 0
+        selectionManager.moveEndAnchor(dRow = 0, dCol = 1, minRow = 0, maxRow = 5, maxCol = 9)
+        assertEquals(2, selectionManager.selectionRange!!.endRow)
+        assertEquals(0, selectionManager.selectionRange!!.endCol)
+
+        // Wrap end anchor left from row 2 col 0 -> row 1 col 9
+        selectionManager.moveEndAnchor(dRow = 0, dCol = -1, minRow = 0, maxRow = 5, maxCol = 9)
+        assertEquals(1, selectionManager.selectionRange!!.endRow)
+        assertEquals(9, selectionManager.selectionRange!!.endCol)
+    }
+
+    private fun createSnapshotFromLines(
+        scrollbackTexts: List<String> = emptyList(),
+        screenTexts: List<String>,
+        cols: Int = maxOf(
+            scrollbackTexts.maxOfOrNull { it.length } ?: 0,
+            screenTexts.maxOfOrNull { it.length } ?: 1
+        ),
+        softWrappedRows: Set<Int> = emptySet()
+    ): TerminalSnapshot {
+        fun buildLine(row: Int, text: String, softWrapped: Boolean): TerminalLine {
+            val cells = (0 until cols).map { i ->
+                val ch = text.getOrNull(i) ?: '\u0000'
+                TerminalLine.Cell(char = ch, fgColor = Color.White, bgColor = Color.Black)
+            }
+            return TerminalLine(row = row, cells = cells, softWrapped = softWrapped)
+        }
+        val sbLines = scrollbackTexts.mapIndexed { i, t -> buildLine(i, t, false) }
+        val scrLines = screenTexts.mapIndexed { i, t -> buildLine(i, t, i in softWrappedRows) }
+        return TerminalSnapshot(
+            lines = scrLines,
+            scrollback = sbLines,
+            cursorRow = 0,
+            cursorCol = 0,
+            cursorVisible = true,
+            cursorBlink = false,
+            cursorShape = CursorShape.BLOCK,
+            terminalTitle = "",
+            rows = scrLines.size,
+            cols = cols,
+            timestamp = 0L,
+            sequenceNumber = 0L
+        )
     }
 }

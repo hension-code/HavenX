@@ -2,7 +2,6 @@ package sh.haven.feature.terminal
 
 import android.content.Intent
 import android.net.Uri
-import android.util.Log
 import android.util.Patterns
 import android.widget.Toast
 import androidx.compose.foundation.horizontalScroll
@@ -42,186 +41,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.intl.Locale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.connectbot.terminal.SelectionController
-
-private const val TAG = "SelectionToolbar"
-
-/**
- * Reflective helper for moving individual selection anchors.
- *
- * The connectbot termlib library marks SelectionManager and SelectionRange as
- * `internal`, so we can't reference them at compile time. The anonymous
- * SelectionController implementation captures the SelectionManager in a field
- * named `$selectionManager`. We use reflection to read the current selection
- * range and call updateSelectionStart / updateSelectionEnd independently.
- */
-private class AnchorMover(controller: SelectionController) {
-    private val manager: Any? = try {
-        val field = controller.javaClass.getDeclaredField("\$selectionManager")
-        field.isAccessible = true
-        field.get(controller)
-    } catch (e: Exception) {
-        Log.d(TAG, "Could not extract SelectionManager: ${e.message}")
-        null
-    }
-
-    val available: Boolean = manager != null
-
-    fun moveStart(dCol: Int, dRow: Int) = moveAnchorInternal("Start", dCol, dRow)
-    fun moveEnd(dCol: Int, dRow: Int) = moveAnchorInternal("End", dCol, dRow)
-
-    private fun moveAnchorInternal(which: String, dCol: Int, dRow: Int) {
-        val mgr = manager ?: return
-        try {
-            val rangeGetter = mgr.javaClass.getMethod("getSelectionRange")
-            val range = rangeGetter.invoke(mgr) ?: return
-            val row = range.javaClass.getMethod("get${which}Row").invoke(range) as Int
-            val col = range.javaClass.getMethod("get${which}Col").invoke(range) as Int
-            val update = mgr.javaClass.getMethod("updateSelection$which", Int::class.java, Int::class.java)
-            update.invoke(mgr, row + dRow, col + dCol)
-        } catch (e: Exception) {
-            Log.d(TAG, "AnchorMover.move$which failed: ${e.message}")
-        }
-    }
-}
-
-/**
- * Read the current selection range (startRow, startCol, endRow, endCol)
- * from the library-internal SelectionManager via reflection.
- * Returns null if no selection is active or reflection fails.
- */
-internal fun getSelectionRange(
-    controller: org.connectbot.terminal.SelectionController,
-): SelectionPosition? {
-    try {
-        val mgrField = controller.javaClass.getDeclaredField("\$selectionManager")
-        mgrField.isAccessible = true
-        val mgr = mgrField.get(controller) ?: return null
-        val range = mgr.javaClass.getMethod("getSelectionRange").invoke(mgr) ?: return null
-        val startRow = range.javaClass.getMethod("getStartRow").invoke(range) as Int
-        val startCol = range.javaClass.getMethod("getStartCol").invoke(range) as Int
-        val endRow = range.javaClass.getMethod("getEndRow").invoke(range) as Int
-        val endCol = range.javaClass.getMethod("getEndCol").invoke(range) as Int
-        return SelectionPosition(startRow, startCol, endRow, endCol)
-    } catch (e: Exception) {
-        Log.d(TAG, "getSelectionRange: ${e.message}")
-        return null
-    }
-}
-
-internal data class SelectionPosition(
-    val startRow: Int,
-    val startCol: Int,
-    val endRow: Int,
-    val endCol: Int,
-)
-
-/**
- * Set the selection end anchor to an absolute cell position.
- * Used by the highlighter-drag gesture during long-press selection.
- */
-internal fun updateSelectionEndAbsolute(
-    controller: SelectionController,
-    row: Int,
-    col: Int,
-) {
-    try {
-        val mgrField = controller.javaClass.getDeclaredField("\$selectionManager")
-        mgrField.isAccessible = true
-        val mgr = mgrField.get(controller) ?: return
-        val update = mgr.javaClass.getMethod(
-            "updateSelectionEnd", Int::class.java, Int::class.java,
-        )
-        update.invoke(mgr, row, col)
-    } catch (e: Exception) {
-        Log.d(TAG, "updateSelectionEndAbsolute: ${e.message}")
-    }
-}
-
-internal fun updateSelectionEndFromTerminalColumn(
-    controller: SelectionController,
-    emulator: org.connectbot.terminal.TerminalEmulator,
-    row: Int,
-    terminalCol: Int,
-) {
-    val lines = getSnapshotLines(emulator) ?: return
-    if (row < 0 || row >= lines.size) return
-    val cells = getLineCells(lines[row]) ?: return
-    updateSelectionEndAbsolute(controller, row, terminalColumnToCellIndex(cells, terminalCol))
-}
-
-/**
- * Extract snapshot lines from the terminal emulator via reflection.
- * Returns null if reflection fails.
- */
-@Suppress("UNCHECKED_CAST")
-private fun getSnapshotLines(
-    emulator: org.connectbot.terminal.TerminalEmulator,
-): List<Any>? {
-    return try {
-        val snapshotFlow = emulator.javaClass.getMethod("getSnapshot\$lib").invoke(emulator)
-        val snapshot = snapshotFlow.javaClass.getMethod("getValue").invoke(snapshotFlow)
-            ?: return null
-        snapshot.javaClass.getMethod("getLines").invoke(snapshot) as List<Any>
-    } catch (e: Exception) {
-        Log.d(TAG, "getSnapshotLines: ${e.message}")
-        null
-    }
-}
-
-/** Get text content of a snapshot line via reflection. */
-private fun getLineText(line: Any): String {
-    return try {
-        line.javaClass.getMethod("getText").invoke(line) as String
-    } catch (e: Exception) { "" }
-}
-
-@Suppress("UNCHECKED_CAST")
-private fun getLineCells(line: Any): List<Any>? {
-    return try {
-        line.javaClass.getMethod("getCells").invoke(line) as List<Any>
-    } catch (e: Exception) {
-        Log.d(TAG, "getLineCells: ${e.message}")
-        null
-    }
-}
-
-private fun terminalColumnToCellIndex(cells: List<Any>, terminalCol: Int): Int {
-    if (cells.isEmpty()) return 0
-    val target = terminalCol.coerceAtLeast(0)
-    var col = 0
-    cells.forEachIndexed { index, cell ->
-        val width = getCellWidth(cell).coerceAtLeast(1)
-        if (target < col + width) return index
-        col += width
-    }
-    return cells.lastIndex
-}
-
-private fun getCellWidth(cell: Any): Int {
-    return try {
-        cell.javaClass.getMethod("getWidth").invoke(cell) as Int
-    } catch (e: Exception) {
-        Log.d(TAG, "getCellWidth: ${e.message}")
-        1
-    }
-}
-
-/** Get terminal column count via reflection on emulator.dimensions. */
-private fun getTerminalColumns(
-    emulator: org.connectbot.terminal.TerminalEmulator,
-): Int? {
-    return try {
-        val dims = emulator.javaClass.getMethod("getDimensions").invoke(emulator)
-        dims.javaClass.getMethod("getColumns").invoke(dims) as Int
-    } catch (e: Exception) {
-        Log.d(TAG, "getTerminalColumns: ${e.message}")
-        null
-    }
-}
+import org.connectbot.terminal.SelectionData
 
 /** True if the character is a vertical box-drawing border. */
 private fun isVerticalBorder(ch: Char): Boolean {
@@ -277,37 +100,22 @@ private fun extractPanelContent(
 }
 
 /**
- * Extract the selected portion of each line and unwrap soft-wrapped lines.
- * A line that fills the full terminal width is assumed to be soft-wrapped.
+ * Join selected lines while unwrapping soft-wrapped lines (either explicitly
+ * marked by the emulator or filling the full terminal column width).
  */
-private fun extractWithSoftWrapUnwrap(
-    fullTexts: List<String>,
-    sel: SelectionPosition,
-    columns: Int,
-): String {
-    // Extract selected portion of each line
-    val selectedTexts = fullTexts.mapIndexed { i, text ->
-        val row = sel.startRow + i
-        val start = if (row == sel.startRow) sel.startCol else 0
-        val end = if (row == sel.endRow) (sel.endCol + 1).coerceAtMost(text.length) else text.length
-        if (start < end && start < text.length) {
-            text.substring(start, end.coerceAtMost(text.length))
-        } else ""
-    }
-
+internal fun extractWithSoftWrapUnwrap(data: SelectionData): String {
     val result = StringBuilder()
-    for (i in selectedTexts.indices) {
-        result.append(selectedTexts[i])
-        if (i < selectedTexts.size - 1) {
-            // If the full line fills the terminal width, it was likely soft-wrapped
-            if (fullTexts[i].trimEnd().length >= columns) {
-                // Soft-wrapped: join without newline
-            } else {
+    data.lines.forEachIndexed { index, line ->
+        result.append(line.selectedText)
+        if (index < data.lines.lastIndex) {
+            val isSoftWrap = line.softWrapped ||
+                (data.columns > 0 && line.filledColumns >= data.columns)
+            if (!isSoftWrap) {
                 result.append('\n')
             }
         }
     }
-    return result.toString()
+    return result.toString().trimEnd()
 }
 
 /**
@@ -317,61 +125,40 @@ private fun extractWithSoftWrapUnwrap(
  * 2. Soft-wrap unwrapping — joins lines that were soft-wrapped at the terminal
  *    width boundary, so copied text reads as it would in a wider terminal.
  *
- * Falls back to [SelectionController.copySelection] if reflection fails.
+ * Uses [SelectionController.getSelectionData], which natively resolves both
+ * scrollback history and multi-screen ranges without reflection.
  */
-internal fun smartCopy(
-    controller: SelectionController,
-    emulator: org.connectbot.terminal.TerminalEmulator,
-): String? {
-    val raw = getSelectionRange(controller) ?: return null
-    val columns = getTerminalColumns(emulator) ?: return null
-    val snapshotLines = getSnapshotLines(emulator) ?: return null
+internal fun smartCopy(controller: SelectionController): String? {
+    val data = controller.getSelectionData() ?: return null
+    return smartCopy(data)
+}
 
-    // Normalize so start <= end in both row and col. The drag handles can be
-    // swapped (e.g. the end handle dragged left of the start handle), and the
-    // extraction logic below assumes an ordered range. Without this, a swapped
-    // selection yields empty text here even though the library's own
-    // getSelectedText (which normalizes) returns the right string — leaving the
-    // clipboard empty while the "copied" toast still shows.
-    val startRow = minOf(raw.startRow, raw.endRow)
-    val endRow = maxOf(raw.startRow, raw.endRow)
-    val sameRow = raw.startRow == raw.endRow
-    val startCol = if (sameRow) minOf(raw.startCol, raw.endCol) else
-        if (raw.startRow < raw.endRow) raw.startCol else raw.endCol
-    val endCol = if (sameRow) maxOf(raw.startCol, raw.endCol) else
-        if (raw.startRow < raw.endRow) raw.endCol else raw.startCol
-    val sel = SelectionPosition(startRow, startCol, endRow, endCol)
-
-    val fullTexts = (sel.startRow..sel.endRow).map { row ->
-        if (row in snapshotLines.indices) getLineText(snapshotLines[row]) else ""
-    }
-
+internal fun smartCopy(data: SelectionData): String? {
+    if (data.lines.isEmpty()) return null
+    val fullTexts = data.lines.map { it.fullText }
     val borderCols = findConsistentBorderColumns(fullTexts)
 
     return if (borderCols.isNotEmpty()) {
-        extractPanelContent(fullTexts, borderCols, sel.startCol)
+        extractPanelContent(fullTexts, borderCols, data.lines.first().startCol)
     } else {
-        extractWithSoftWrapUnwrap(fullTexts, sel, columns)
+        extractWithSoftWrapUnwrap(data)
     }
 }
 
 /**
  * ClipboardManager wrapper that applies smart copy processing (border stripping,
  * soft-wrap unwrapping) to all text written from the terminal. Used via
- * CompositionLocalProvider to intercept both the toolbar copy button and the
- * library's own popup copy action.
+ * CompositionLocalProvider to intercept all terminal copy actions.
  */
 class SmartTerminalClipboard(
     private val delegate: androidx.compose.ui.platform.ClipboardManager,
-    private val getEmulator: () -> org.connectbot.terminal.TerminalEmulator,
     private val getController: () -> SelectionController?,
 ) : androidx.compose.ui.platform.ClipboardManager by delegate {
 
     override fun setText(annotatedString: AnnotatedString) {
         val controller = getController()
-        val emulator = getEmulator()
         if (controller != null) {
-            val processed = smartCopy(controller, emulator)
+            val processed = smartCopy(controller)
             if (processed != null) {
                 delegate.setText(AnnotatedString(processed))
                 return
@@ -419,8 +206,6 @@ fun SelectionToolbarContent(
 ) {
     val clipboardManager = LocalClipboardManager.current
     val context = LocalContext.current
-    val zh = Locale.current.language == "zh"
-    val anchorMover = remember(controller) { AnchorMover(controller) }
     var anchorTarget by remember { mutableStateOf(AnchorTarget.END) }
 
     Row(
@@ -433,7 +218,7 @@ fun SelectionToolbarContent(
         val copiedMsg = stringResource(R.string.copied)
         SelectionIconButton(Icons.Filled.ContentCopy, stringResource(R.string.copy)) {
             val text = controller.copySelection()
-            if (!text.isNullOrEmpty()) {
+            if (text.isNotEmpty()) {
                 Toast.makeText(context, copiedMsg, Toast.LENGTH_SHORT).show()
             }
         }
@@ -452,12 +237,11 @@ fun SelectionToolbarContent(
         }
 
         // Open URL (detected in selection text, or from OSC 8 hyperlink)
-        // Try the raw selection first, then with newlines stripped to handle
-        // URLs split across lines by the program or terminal wrapping.
+        // Reads selection without overwriting clipboard or clearing selection on miss.
         val noUrlMsg = stringResource(R.string.no_url_detected)
         SelectionIconButton(Icons.AutoMirrored.Filled.OpenInNew, stringResource(R.string.open)) {
-            val raw = controller.copySelection()?.trim()
-            val joined = raw?.replace(Regex("\\s*\\n\\s*"), "")
+            val raw = controller.getSelectedText().trim()
+            val joined = raw.replace(Regex("\\s*\\n\\s*"), "")
             val url = detectUrl(raw) ?: detectUrl(joined) ?: hyperlinkUri
             if (url != null) {
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(
@@ -470,33 +254,31 @@ fun SelectionToolbarContent(
         }
 
         // Anchor target toggle: Start / End
-        if (anchorMover.available) {
-            SelectionToggleButton(
-                label = if (anchorTarget == AnchorTarget.START) {
-                    stringResource(R.string.start)
-                } else {
-                    stringResource(R.string.end)
-                },
-                active = anchorTarget == AnchorTarget.START,
-                onClick = {
-                    anchorTarget = if (anchorTarget == AnchorTarget.END)
-                        AnchorTarget.START else AnchorTarget.END
-                },
-            )
-        }
+        SelectionToggleButton(
+            label = if (anchorTarget == AnchorTarget.START) {
+                stringResource(R.string.start)
+            } else {
+                stringResource(R.string.end)
+            },
+            active = anchorTarget == AnchorTarget.START,
+            onClick = {
+                anchorTarget = if (anchorTarget == AnchorTarget.END)
+                    AnchorTarget.START else AnchorTarget.END
+            },
+        )
 
         // D-pad arrows
         SelectionIconButton(Icons.Filled.KeyboardArrowUp, stringResource(R.string.up)) {
-            moveAnchor(anchorMover, anchorTarget, 0, -1)
+            moveAnchor(controller, anchorTarget, dCol = 0, dRow = -1)
         }
         SelectionIconButton(Icons.Filled.KeyboardArrowDown, stringResource(R.string.down)) {
-            moveAnchor(anchorMover, anchorTarget, 0, 1)
+            moveAnchor(controller, anchorTarget, dCol = 0, dRow = 1)
         }
         SelectionIconButton(Icons.AutoMirrored.Filled.KeyboardArrowLeft, stringResource(R.string.left)) {
-            moveAnchor(anchorMover, anchorTarget, -1, 0)
+            moveAnchor(controller, anchorTarget, dCol = -1, dRow = 0)
         }
         SelectionIconButton(Icons.AutoMirrored.Filled.KeyboardArrowRight, stringResource(R.string.right)) {
-            moveAnchor(anchorMover, anchorTarget, 1, 0)
+            moveAnchor(controller, anchorTarget, dCol = 1, dRow = 0)
         }
 
         // Dismiss selection
@@ -507,15 +289,15 @@ fun SelectionToolbarContent(
 }
 
 private fun moveAnchor(
-    mover: AnchorMover,
+    controller: SelectionController,
     target: AnchorTarget,
     dCol: Int,
     dRow: Int,
 ) {
     if (target == AnchorTarget.START) {
-        mover.moveStart(dCol, dRow)
+        controller.moveStartAnchor(dRow = dRow, dCol = dCol)
     } else {
-        mover.moveEnd(dCol, dRow)
+        controller.moveEndAnchor(dRow = dRow, dCol = dCol)
     }
 }
 

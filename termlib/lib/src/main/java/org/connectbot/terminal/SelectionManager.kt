@@ -78,10 +78,50 @@ interface SelectionController {
     fun copySelection(): String
 
     /**
+     * Read the currently selected text without modifying the clipboard or clearing the selection.
+     */
+    fun getSelectedText(): String = ""
+
+    /**
+     * Move the start selection anchor by the given row/column delta (clamped to valid bounds).
+     */
+    fun moveStartAnchor(dRow: Int, dCol: Int) {}
+
+    /**
+     * Move the end selection anchor by the given row/column delta (clamped to valid bounds).
+     */
+    fun moveEndAnchor(dRow: Int, dCol: Int) {}
+
+    /**
+     * Return structured data for the current selection (resolved across scrollback and screen).
+     */
+    fun getSelectionData(): SelectionData? = null
+
+    /**
      * Clear the selection without copying.
      */
     fun clearSelection()
 }
+
+/**
+ * Snapshot of a single selected terminal line resolved in buffer order.
+ */
+data class SelectedLineData(
+    val fullText: String,
+    val selectedText: String,
+    val startCol: Int,
+    val softWrapped: Boolean,
+    val filledColumns: Int = 0
+)
+
+/**
+ * Structured snapshot of the current selection, resolved across both scrollback and screen lines.
+ */
+data class SelectionData(
+    val mode: SelectionMode,
+    val columns: Int,
+    val lines: List<SelectedLineData>
+)
 
 enum class SelectionMode {
     NONE,
@@ -124,6 +164,12 @@ internal data class SelectionRange(
         if (startRow == endRow) return Pair(startRow, maxOf(startCol, endCol))
         if (startRow < endRow) return Pair(endRow, endCol)
         return Pair(startRow, startCol)
+    }
+
+    fun normalized(): SelectionRange {
+        val (sRow, sCol) = getStartPosition()
+        val (eRow, eCol) = getEndPosition()
+        return SelectionRange(sRow, sCol, eRow, eCol)
     }
 }
 
@@ -187,6 +233,76 @@ internal class SelectionManager {
     fun updateSelectionEnd(row: Int, col: Int) {
         val range = selectionRange ?: return
         selectionRange = range.copy(endRow = row, endCol = col)
+    }
+
+    fun updateSelectionRange(startRow: Int, startCol: Int, endRow: Int, endCol: Int) {
+        if (selectionRange == null) return
+        selectionRange = SelectionRange(startRow, startCol, endRow, endCol)
+    }
+
+    fun normalizeRange() {
+        val range = selectionRange ?: return
+        selectionRange = range.normalized()
+    }
+
+    fun moveStartAnchor(
+        dRow: Int,
+        dCol: Int,
+        minRow: Int,
+        maxRow: Int,
+        maxCol: Int
+    ) {
+        val range = selectionRange?.normalized() ?: return
+        val clampedMinRow = minOf(minRow, maxRow)
+        val clampedMaxCol = maxCol.coerceAtLeast(0)
+        var newRow = (range.startRow + dRow).coerceIn(clampedMinRow, maxRow)
+        var newCol = range.startCol + dCol
+        if (newCol < 0) {
+            if (newRow > clampedMinRow) {
+                newRow -= 1
+                newCol = clampedMaxCol
+            } else {
+                newCol = 0
+            }
+        } else if (newCol > clampedMaxCol) {
+            if (newRow < maxRow) {
+                newRow += 1
+                newCol = 0
+            } else {
+                newCol = clampedMaxCol
+            }
+        }
+        selectionRange = range.copy(startRow = newRow, startCol = newCol)
+    }
+
+    fun moveEndAnchor(
+        dRow: Int,
+        dCol: Int,
+        minRow: Int,
+        maxRow: Int,
+        maxCol: Int
+    ) {
+        val range = selectionRange?.normalized() ?: return
+        val clampedMinRow = minOf(minRow, maxRow)
+        val clampedMaxCol = maxCol.coerceAtLeast(0)
+        var newRow = (range.endRow + dRow).coerceIn(clampedMinRow, maxRow)
+        var newCol = range.endCol + dCol
+        if (newCol < 0) {
+            if (newRow > clampedMinRow) {
+                newRow -= 1
+                newCol = clampedMaxCol
+            } else {
+                newCol = 0
+            }
+        } else if (newCol > clampedMaxCol) {
+            if (newRow < maxRow) {
+                newRow += 1
+                newCol = 0
+            } else {
+                newCol = clampedMaxCol
+            }
+        }
+        selectionRange = range.copy(endRow = newRow, endCol = newCol)
     }
 
     fun moveSelectionUp(maxRow: Int) {
@@ -272,69 +388,116 @@ internal class SelectionManager {
         }
     }
 
-    fun getSelectedText(snapshot: TerminalSnapshot, scrollbackPosition: Int = 0): String {
-        val range = selectionRange ?: return ""
+    private fun getBufferLine(
+        snapshot: TerminalSnapshot,
+        scrollbackPosition: Int,
+        viewportRow: Int
+    ): TerminalLine? {
+        val bufferIndex = snapshot.scrollback.size - scrollbackPosition + viewportRow
+        return when {
+            bufferIndex < 0 -> null
+            bufferIndex < snapshot.scrollback.size -> snapshot.scrollback[bufferIndex]
+            else -> snapshot.lines.getOrNull(bufferIndex - snapshot.scrollback.size)
+        }
+    }
 
-        val minRow = minOf(range.startRow, range.endRow)
-        val maxRow = maxOf(range.startRow, range.endRow)
+    private fun appendCellText(sb: StringBuilder, cell: TerminalLine.Cell) {
+        sb.append(if (cell.char == '\u0000') ' ' else cell.char)
+        cell.combiningChars.forEach { sb.append(it) }
+    }
 
-        return buildString {
-            for (row in minRow..maxRow) {
-                // Get line from the appropriate source based on scrollback position
-                val line = if (scrollbackPosition > 0) {
-                    // Viewing scrollback: get from scrollback (stored newest-first, so reverse index)
-                    val scrollbackIndex = snapshot.scrollback.size - scrollbackPosition + row
-                    snapshot.scrollback.getOrNull(scrollbackIndex)
-                } else {
-                    // Viewing current screen: get from visible lines
-                    snapshot.lines.getOrNull(row)
+    fun getSelectionData(snapshot: TerminalSnapshot, scrollbackPosition: Int = 0): SelectionData? {
+        val range = selectionRange ?: return null
+        if (mode == SelectionMode.NONE) return null
+
+        val (minRow, startRowCol) = range.getStartPosition()
+        val (maxRow, endRowCol) = range.getEndPosition()
+
+        val selectedLines = mutableListOf<SelectedLineData>()
+        for (row in minRow..maxRow) {
+            val line = getBufferLine(snapshot, scrollbackPosition, row) ?: continue
+            if (line.cells.isEmpty()) {
+                selectedLines.add(
+                    SelectedLineData(
+                        fullText = "",
+                        selectedText = "",
+                        startCol = 0,
+                        softWrapped = line.softWrapped,
+                        filledColumns = 0
+                    )
+                )
+                continue
+            }
+
+            val sliceStartCol = when (mode) {
+                SelectionMode.LINE -> 0
+                SelectionMode.BLOCK -> if (row == minRow) startRowCol.coerceIn(0, line.cells.lastIndex) else 0
+                SelectionMode.NONE -> 0
+            }
+            val sliceEndCol = when (mode) {
+                SelectionMode.LINE -> line.cells.lastIndex
+                SelectionMode.BLOCK -> if (row == maxRow) endRowCol.coerceIn(0, line.cells.lastIndex) else line.cells.lastIndex
+                SelectionMode.NONE -> -1
+            }
+
+            val fullSb = StringBuilder(line.cells.size)
+            val selectedSb = StringBuilder()
+            var startCharOffset = 0
+            var colCursor = 0
+            var filledColumns = 0
+
+            line.cells.forEachIndexed { col, cell ->
+                if (col == sliceStartCol) {
+                    startCharOffset = fullSb.length
                 }
-
-                if (line == null) continue
-
-                when (mode) {
-                    SelectionMode.LINE -> {
-                        // Build line text and trim trailing whitespace.
-                        // Terminal lines are always padded to terminal width with spaces,
-                        // but we don't want those trailing spaces in copied text.
-                        val lineText = buildString {
-                            line.cells.forEach { cell ->
-                                append(cell.char)
-                                cell.combiningChars.forEach { append(it) }
-                            }
-                        }.trimEnd()
-                        append(lineText)
-                        // Only add newline for hard line breaks, not soft wraps.
-                        // This ensures that copying a long wrapped command doesn't
-                        // insert spurious newlines that break the command when pasted.
-                        if (row < maxRow && !line.softWrapped) append('\n')
-                    }
-                    SelectionMode.BLOCK -> {
-                        val startCol = when (row) {
-                            minRow -> minOf(range.startCol, range.endCol)
-                            else -> 0
-                        }
-                        val endCol = when (row) {
-                            maxRow -> maxOf(range.startCol, range.endCol)
-                            else -> line.cells.size - 1
-                        }
-
-                        // Build line text and trim trailing whitespace
-                        val lineText = buildString {
-                            for (col in startCol..minOf(endCol, line.cells.lastIndex)) {
-                                val cell = line.cells[col]
-                                append(cell.char)
-                                cell.combiningChars.forEach { append(it) }
-                            }
-                        }.trimEnd()
-                        append(lineText)
-                        // Only add newline for hard line breaks, not soft wraps.
-                        if (row < maxRow && !line.softWrapped) append('\n')
-                    }
-                    SelectionMode.NONE -> {}
+                appendCellText(fullSb, cell)
+                if (col in sliceStartCol..sliceEndCol) {
+                    appendCellText(selectedSb, cell)
+                }
+                val cellWidth = cell.width.coerceAtLeast(1)
+                colCursor += cellWidth
+                if ((cell.char != '\u0000' && cell.char != ' ') || cell.combiningChars.isNotEmpty()) {
+                    filledColumns = colCursor
                 }
             }
-        }.trim()
+
+            val selectedText = if (line.softWrapped && row < maxRow) {
+                selectedSb.toString()
+            } else {
+                selectedSb.toString().trimEnd()
+            }
+
+            selectedLines.add(
+                SelectedLineData(
+                    fullText = fullSb.toString(),
+                    selectedText = selectedText,
+                    startCol = startCharOffset,
+                    softWrapped = line.softWrapped,
+                    filledColumns = filledColumns
+                )
+            )
+        }
+
+        return SelectionData(
+            mode = mode,
+            columns = snapshot.cols,
+            lines = selectedLines
+        )
+    }
+
+    fun getSelectedText(snapshot: TerminalSnapshot, scrollbackPosition: Int = 0): String {
+        val data = getSelectionData(snapshot, scrollbackPosition) ?: return ""
+        return buildString {
+            data.lines.forEachIndexed { index, line ->
+                append(line.selectedText)
+                // Only add newline for hard line breaks, not soft wraps.
+                // This ensures that copying a long wrapped command doesn't
+                // insert spurious newlines that break the command when pasted.
+                if (index < data.lines.lastIndex && !line.softWrapped) {
+                    append('\n')
+                }
+            }
+        }.trimEnd()
     }
 
     fun isCellSelected(row: Int, col: Int): Boolean {

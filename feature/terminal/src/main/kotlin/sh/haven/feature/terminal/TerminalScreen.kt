@@ -369,7 +369,6 @@ fun TerminalScreen(
                     val smartClipboard = remember(activeTab, realClipboard) {
                         SmartTerminalClipboard(
                             delegate = realClipboard,
-                            getEmulator = { activeTab.emulator },
                             getController = { selectionController },
                         )
                     }
@@ -383,7 +382,6 @@ fun TerminalScreen(
                                     activeTab = activeTab,
                                     mouseMode = isMouseMode,
                                     isSelectionActive = { selectionController?.isSelectionActive == true },
-                                    selectionController = { selectionController },
                                     surfaceSize = { surfaceSize },
                                 )
                             }
@@ -417,6 +415,7 @@ fun TerminalScreen(
                                 modifierManager = modifierManager,
                                 onSelectionControllerAvailable = { selectionController = it },
                                 onTerminalTap = { manuallyRequestedKeyboard = true },
+                                showFloatingCopyButton = false,
                             )
                         }
 
@@ -739,12 +738,6 @@ private fun sgrMouseWheel(scrollUp: Boolean, col: Int, row: Int): ByteArray {
 /** Gesture kind — once classified per touch, locked for the touch lifetime. */
 private enum class GestureKind { UNDECIDED, HORIZONTAL_BLOCK, SCROLL, SELECTION }
 
-/** Fraction of terminal height at top/bottom that triggers edge-scroll during selection drag. */
-private const val EDGE_SCROLL_ZONE = 0.12f
-
-/** Millis between edge-scroll steps while finger is in the zone. */
-private const val EDGE_SCROLL_INTERVAL_MS = 150L
-
 /**
  * Unified gesture interceptor for the terminal surface.
  *
@@ -752,23 +745,19 @@ private const val EDGE_SCROLL_INTERVAL_MS = 150L
  * composable's internal gesture handler.
  *
  * Gesture classification is mutually exclusive — once a touch is classified
- * as horizontal-block, scroll, or selection-extend, it stays that way until the
+ * as horizontal-block, scroll, or selection, it stays that way until the
  * finger lifts:
  *
  * - Hold still (undecided): passes through to Terminal for long-press detection
  * - Horizontal drag (HORIZONTAL_BLOCK): consumed to avoid accidental page switching
  * - Vertical drag (SCROLL): consumed, emits SGR mouse wheel sequences (mouse mode)
- * - Selection active (SELECTION): consumed, extends selection like a highlighter;
- *   dragging near top/bottom edge auto-scrolls the terminal slowly
- *
- * [isSelectionActive] and [selectionController] are read dynamically so the
- * handler doesn't restart when selection state changes mid-gesture.
+ * - Selection active (SELECTION): passed straight through without consumption so
+ *   Terminal's internal selection handler owns dragging and edge auto-scroll exclusively
  */
 private suspend fun PointerInputScope.terminalGestureInterceptor(
     activeTab: TerminalTab,
     mouseMode: Boolean,
     isSelectionActive: () -> Boolean,
-    selectionController: () -> org.connectbot.terminal.SelectionController?,
     surfaceSize: () -> IntSize,
 ) {
     val touchSlop = viewConfiguration.touchSlop
@@ -791,7 +780,6 @@ private suspend fun PointerInputScope.terminalGestureInterceptor(
             var kind = GestureKind.UNDECIDED
             var accumulatedY = 0f
             var wasDrag = false
-            var lastEdgeScrollTime = 0L
 
             while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -799,8 +787,8 @@ private suspend fun PointerInputScope.terminalGestureInterceptor(
                 if (!change.pressed) break
 
                 // Selection only takes priority before a drag is classified.
-                // This keeps long-press-to-select behavior while preventing
-                // scrolling drags from being hijacked by late selection activation.
+                // Once selection activates mid-touch (long-press), yield full control
+                // to Terminal so the two gesture loops never fight over anchors.
                 if (isSelectionActive() && kind == GestureKind.UNDECIDED) {
                     kind = GestureKind.SELECTION
                 }
@@ -857,34 +845,7 @@ private suspend fun PointerInputScope.terminalGestureInterceptor(
                     }
 
                     GestureKind.SELECTION -> {
-                        change.consume()
-                        val ctrl = selectionController() ?: continue
-                        val size = surfaceSize()
-                        if (size.width <= 0 || size.height <= 0) continue
-
-                        val dims = activeTab.emulator.dimensions
-                        val col = ((change.position.x / size.width) * dims.columns)
-                            .toInt().coerceIn(0, dims.columns - 1)
-                        val row = ((change.position.y / size.height) * dims.rows)
-                            .toInt().coerceIn(0, dims.rows - 1)
-                        updateSelectionEndFromTerminalColumn(ctrl, activeTab.emulator, row, col)
-
-                        // Edge-scroll: when finger is near top/bottom and mouse
-                        // mode is active, emit slow scroll events so the user
-                        // can extend selection beyond the visible screen.
-                        // Only in mouse mode — without it, SGR sequences would
-                        // appear as literal text on the prompt.
-                        if (mouseMode) {
-                            val relY = change.position.y / size.height
-                            val now = System.currentTimeMillis()
-                            if ((relY < EDGE_SCROLL_ZONE || relY > 1f - EDGE_SCROLL_ZONE) &&
-                                now - lastEdgeScrollTime >= EDGE_SCROLL_INTERVAL_MS
-                            ) {
-                                val scrollUp = relY < EDGE_SCROLL_ZONE
-                                activeTab.sendInput(sgrMouseWheel(scrollUp, col + 1, row + 1))
-                                lastEdgeScrollTime = now
-                            }
-                        }
+                        // Pass through to Terminal's internal selection handler.
                     }
                 }
             }
