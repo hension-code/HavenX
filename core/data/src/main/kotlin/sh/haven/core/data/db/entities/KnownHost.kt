@@ -1,9 +1,13 @@
 package sh.haven.core.data.db.entities
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "known_hosts")
+@Entity(
+    tableName = "known_hosts",
+    indices = [Index(value = ["hostname", "port"])],
+)
 data class KnownHost(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0,

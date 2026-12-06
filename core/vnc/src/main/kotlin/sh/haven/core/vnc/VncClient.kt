@@ -6,6 +6,7 @@ import sh.haven.core.vnc.protocol.Handshaker
 import sh.haven.core.vnc.protocol.Initializer
 import sh.haven.core.vnc.rendering.Framebuffer
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.Closeable
 import java.io.InputStream
 import java.io.OutputStream
@@ -40,8 +41,8 @@ class VncClient(private val config: VncConfig) : Closeable {
         running = true
 
         try {
-            val input = BufferedInputStream(socket.getInputStream())
-            val output = socket.getOutputStream()
+            val input = BufferedInputStream(socket.getInputStream(), 65536)
+            val output = BufferedOutputStream(socket.getOutputStream(), 8192)
             val sess = VncSession(config, input, output)
 
             Handshaker.handshake(sess)
@@ -157,10 +158,14 @@ class VncClient(private val config: VncConfig) : Closeable {
                         continue
                     }
                     val interval = 1000L / config.targetFps
+                    val startMs = System.currentTimeMillis()
                     sess.requestFramebufferUpdate(incremental)
                     incremental = true
                     sess.waitForFramebufferUpdate()
-                    Thread.sleep(interval)
+                    val remaining = interval - (System.currentTimeMillis() - startMs)
+                    if (remaining > 0L) {
+                        Thread.sleep(remaining)
+                    }
                 }
             } catch (_: InterruptedException) {
             } catch (e: Exception) {

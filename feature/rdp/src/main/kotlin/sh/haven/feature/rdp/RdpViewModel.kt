@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -54,6 +55,28 @@ class RdpViewModel @Inject constructor(
     private var rdpSession: RdpSession? = null
     private var tunnelPort: Int? = null
     private var tunnelSessionId: String? = null
+
+    // Single ordered channel avoids per-touch coroutine storms and preserves input ordering.
+    private val inputChannel = Channel<() -> Unit>(Channel.UNLIMITED)
+    private var lastPointerX = Int.MIN_VALUE
+    private var lastPointerY = Int.MIN_VALUE
+    private var lastPointerMs = 0L
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            for (action in inputChannel) {
+                try {
+                    action()
+                } catch (e: Exception) {
+                    Log.w(TAG, "RDP input action failed", e)
+                }
+            }
+        }
+    }
+
+    fun setActive(active: Boolean) {
+        rdpSession?.paused = !active
+    }
 
     /** List active sessions with SSH clients available for tunneling. */
     fun getActiveSshSessions(): List<SshTunnelOption> {
@@ -203,49 +226,55 @@ class RdpViewModel @Inject constructor(
     // --- Input forwarding ---
 
     fun sendPointer(x: Int, y: Int) {
-        viewModelScope.launch(Dispatchers.IO) { rdpSession?.sendMouseMove(x, y) }
+        val now = System.currentTimeMillis()
+        if (x == lastPointerX && y == lastPointerY) return
+        if (now - lastPointerMs < 16L) return
+        lastPointerX = x
+        lastPointerY = y
+        lastPointerMs = now
+        inputChannel.trySend { rdpSession?.sendMouseMove(x, y) }
     }
 
     fun sendClick(x: Int, y: Int, button: MouseButton = MouseButton.LEFT) {
-        viewModelScope.launch(Dispatchers.IO) { rdpSession?.sendMouseClick(x, y, button) }
+        inputChannel.trySend { rdpSession?.sendMouseClick(x, y, button) }
     }
 
     fun pressButton(button: MouseButton = MouseButton.LEFT) {
-        viewModelScope.launch(Dispatchers.IO) { rdpSession?.sendMouseButton(button, true) }
+        inputChannel.trySend { rdpSession?.sendMouseButton(button, true) }
     }
 
     fun releaseButton(button: MouseButton = MouseButton.LEFT) {
-        viewModelScope.launch(Dispatchers.IO) { rdpSession?.sendMouseButton(button, false) }
+        inputChannel.trySend { rdpSession?.sendMouseButton(button, false) }
     }
 
     fun sendKey(scancode: Int, pressed: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) { rdpSession?.sendKey(scancode, pressed) }
+        inputChannel.trySend { rdpSession?.sendKey(scancode, pressed) }
     }
 
     fun typeKey(scancode: Int) {
-        viewModelScope.launch(Dispatchers.IO) {
+        inputChannel.trySend {
             rdpSession?.sendKey(scancode, true)
             rdpSession?.sendKey(scancode, false)
         }
     }
 
     fun typeUnicode(codepoint: Int) {
-        viewModelScope.launch(Dispatchers.IO) {
+        inputChannel.trySend {
             rdpSession?.sendUnicodeKey(codepoint, true)
             rdpSession?.sendUnicodeKey(codepoint, false)
         }
     }
 
     fun scrollUp() {
-        viewModelScope.launch(Dispatchers.IO) { rdpSession?.sendMouseWheel(true, 120) }
+        inputChannel.trySend { rdpSession?.sendMouseWheel(true, 120) }
     }
 
     fun scrollDown() {
-        viewModelScope.launch(Dispatchers.IO) { rdpSession?.sendMouseWheel(true, -120) }
+        inputChannel.trySend { rdpSession?.sendMouseWheel(true, -120) }
     }
 
     fun sendClipboardText(text: String) {
-        viewModelScope.launch(Dispatchers.IO) { rdpSession?.sendClipboardText(text) }
+        inputChannel.trySend { rdpSession?.sendClipboardText(text) }
     }
 
     override fun onCleared() {

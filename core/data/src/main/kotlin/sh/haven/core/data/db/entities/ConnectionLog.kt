@@ -15,7 +15,11 @@ import androidx.room.PrimaryKey
             onDelete = ForeignKey.CASCADE,
         )
     ],
-    indices = [Index("profileId")],
+    indices = [
+        Index("profileId"),
+        Index(value = ["profileId", "timestamp"]),
+        Index("timestamp"),
+    ],
 )
 data class ConnectionLog(
     @PrimaryKey(autoGenerate = true)

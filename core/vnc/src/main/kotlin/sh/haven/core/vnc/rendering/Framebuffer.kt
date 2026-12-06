@@ -33,12 +33,26 @@ class Framebuffer(private val session: VncSession) {
         Bitmap.Config.ARGB_8888,
     )
     private val canvas = Canvas(frame)
+    // Ping-pong display buffers eliminate per-frame ~8.3MB Bitmap allocation while
+    // still delivering distinct Bitmap references so StateFlow triggers UI redraws.
+    private var displayBitmaps = arrayOf(
+        Bitmap.createBitmap(session.framebufferWidth, session.framebufferHeight, Bitmap.Config.ARGB_8888),
+        Bitmap.createBitmap(session.framebufferWidth, session.framebufferHeight, Bitmap.Config.ARGB_8888),
+    )
+    private var displayCanvases = arrayOf(
+        Canvas(displayBitmaps[0]),
+        Canvas(displayBitmaps[1]),
+    )
+    private var displayIndex = 0
+
     private val paint = Paint()
     private val inflater = Inflater()
 
-    // Reusable buffer for bulk pixel reads
+    // Reusable buffers for bulk pixel reads and ZLib decompression
     private var rawBuf = ByteArray(0)
     private var pixelBuf = IntArray(0)
+    private var zlibCompressedBuf = ByteArray(0)
+    private var zlibDecompressedBuf = ByteArray(0)
 
     fun processUpdate(update: FramebufferUpdate) {
         val input = session.inputStream
@@ -75,8 +89,9 @@ class Framebuffer(private val session: VncSession) {
 
     private fun notifyUpdate() {
         val listener = session.config.onScreenUpdate ?: return
-        // Copy the bitmap for thread-safe delivery to the UI
-        listener(frame.copy(Bitmap.Config.ARGB_8888, false))
+        displayIndex = displayIndex xor 1
+        displayCanvases[displayIndex].drawBitmap(frame, 0f, 0f, null)
+        listener(displayBitmaps[displayIndex])
     }
 
     private fun resizeFramebuffer(rect: Rectangle) {
@@ -86,10 +101,18 @@ class Framebuffer(private val session: VncSession) {
         session.framebufferHeight = h
         val old = frame
         frame = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val newCanvas = Canvas(frame)
-        newCanvas.drawBitmap(old, 0f, 0f, null)
         canvas.setBitmap(frame)
+        canvas.drawBitmap(old, 0f, 0f, null)
         old.recycle()
+        // Allocate new ping-pong display buffers; let GC reclaim old ones once UI drops references.
+        displayBitmaps = arrayOf(
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888),
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888),
+        )
+        displayCanvases = arrayOf(
+            Canvas(displayBitmaps[0]),
+            Canvas(displayBitmaps[1]),
+        )
     }
 
     // ---- Raw encoding ----
@@ -154,9 +177,10 @@ class Framebuffer(private val session: VncSession) {
         val d = DataInputStream(input)
         val srcX = d.readUnsignedShort()
         val srcY = d.readUnsignedShort()
-        val src = Bitmap.createBitmap(frame, srcX, srcY, rect.width, rect.height)
-        canvas.drawBitmap(src, rect.x.toFloat(), rect.y.toFloat(), null)
-        src.recycle()
+        val numPixels = rect.width * rect.height
+        if (pixelBuf.size < numPixels) pixelBuf = IntArray(numPixels)
+        frame.getPixels(pixelBuf, 0, rect.width, srcX, srcY, rect.width, rect.height)
+        frame.setPixels(pixelBuf, 0, rect.width, rect.x, rect.y, rect.width, rect.height)
     }
 
     // ---- RRE encoding ----
@@ -263,15 +287,42 @@ class Framebuffer(private val session: VncSession) {
     private fun renderZlib(input: InputStream, rect: Rectangle) {
         val d = DataInputStream(input)
         val compressedLen = d.readInt()
-        val compressed = ByteArray(compressedLen)
-        d.readFully(compressed)
+        if (zlibCompressedBuf.size < compressedLen) {
+            zlibCompressedBuf = ByteArray(compressedLen)
+        }
+        d.readFully(zlibCompressedBuf, 0, compressedLen)
 
-        inflater.setInput(compressed)
+        inflater.setInput(zlibCompressedBuf, 0, compressedLen)
         val pf = session.pixelFormat!!
-        val decompressed = ByteArray(pf.bytesPerPixel * rect.width * rect.height)
-        val len = inflater.inflate(decompressed)
+        val numPixels = rect.width * rect.height
+        val expectedBytes = pf.bytesPerPixel * numPixels
+        if (zlibDecompressedBuf.size < expectedBytes) {
+            zlibDecompressedBuf = ByteArray(expectedBytes)
+        }
+        var totalInflated = 0
+        while (totalInflated < expectedBytes) {
+            val n = inflater.inflate(zlibDecompressedBuf, totalInflated, expectedBytes - totalInflated)
+            if (n <= 0) break
+            totalInflated += n
+        }
 
-        val decompStream = java.io.ByteArrayInputStream(decompressed, 0, len)
+        // Fast path: 32bpp LE true-color directly from zlibDecompressedBuf without extra copies
+        if (pf.bitsPerPixel == 32 && !pf.bigEndian && pf.trueColor &&
+            pf.redMax == 255 && pf.greenMax == 255 && pf.blueMax == 255 &&
+            pf.redShift == 16 && pf.greenShift == 8 && pf.blueShift == 0 &&
+            totalInflated >= expectedBytes
+        ) {
+            if (pixelBuf.size < numPixels) pixelBuf = IntArray(numPixels)
+            val bb = ByteBuffer.wrap(zlibDecompressedBuf, 0, expectedBytes).order(ByteOrder.LITTLE_ENDIAN)
+            bb.asIntBuffer().get(pixelBuf, 0, numPixels)
+            for (i in 0 until numPixels) {
+                pixelBuf[i] = pixelBuf[i] or 0xFF000000.toInt()
+            }
+            frame.setPixels(pixelBuf, 0, rect.width, rect.x, rect.y, rect.width, rect.height)
+            return
+        }
+
+        val decompStream = java.io.ByteArrayInputStream(zlibDecompressedBuf, 0, totalInflated)
         renderRaw(decompStream, rect.x, rect.y, rect.width, rect.height)
     }
 

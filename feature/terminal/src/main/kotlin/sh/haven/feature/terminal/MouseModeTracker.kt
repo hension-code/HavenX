@@ -50,8 +50,18 @@ class MouseModeTracker {
      */
     fun process(data: ByteArray, offset: Int, length: Int) {
         val end = offset + length
-        for (i in offset until end) {
+        var i = offset
+        while (i < end) {
+            if (state == State.GROUND) {
+                // Fast scan for ESC byte without entering state dispatch for plain text
+                while (i < end && data[i] != 0x1B.toByte()) i++
+                if (i >= end) return
+                state = State.ESC
+                i++
+                continue
+            }
             val b = data[i].toInt() and 0xFF
+            i++
             when (state) {
                 State.GROUND -> {
                     if (b == 0x1B) state = State.ESC

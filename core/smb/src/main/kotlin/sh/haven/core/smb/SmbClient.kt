@@ -53,11 +53,12 @@ class SmbClient : Closeable {
         // smbj will encrypt if the server supports it. This alone does NOT force the
         // server — we verify below that the session is actually encrypted and refuse
         // otherwise, preventing a silent downgrade to plaintext.
-        val smbClient = if (requireEncryption) {
-            SMBClient(SmbConfig.builder().withEncryptData(true).build())
-        } else {
-            SMBClient()
+        val configBuilder = SmbConfig.builder()
+            .withBufferSize(256 * 1024)
+        if (requireEncryption) {
+            configBuilder.withEncryptData(true)
         }
+        val smbClient = SMBClient(configBuilder.build())
         val conn = smbClient.connect(host, port)
         try {
             val auth = AuthenticationContext(username, password.toCharArray(), domain)
@@ -97,6 +98,13 @@ class SmbClient : Closeable {
             try { smbClient.close() } catch (_: Exception) {}
             throw e
         }
+    }
+
+    fun folderExists(path: String): Boolean {
+        val diskShare = share ?: return false
+        val smbPath = toSmbPath(path)
+        if (smbPath.isEmpty()) return true
+        return diskShare.folderExists(smbPath)
     }
 
     fun listDirectory(path: String): List<SmbFileEntry> {

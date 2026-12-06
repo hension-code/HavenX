@@ -1,8 +1,11 @@
 package com.hension.havenx.reticulum
 
+import android.content.Context
 import android.util.Log
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
+import dagger.hilt.android.qualifiers.ApplicationContext
 import sh.haven.core.reticulum.ReticulumBridge
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -16,9 +19,14 @@ private const val TAG = "ReticulumBridge"
  * from a background thread (Chaquopy requirement).
  */
 @Singleton
-class ChaquopyReticulumBridge @Inject constructor() : ReticulumBridge {
+class ChaquopyReticulumBridge @Inject constructor(
+    @ApplicationContext private val context: Context,
+) : ReticulumBridge {
 
     private val module: PyObject by lazy {
+        if (!Python.isStarted()) {
+            Python.start(AndroidPlatform(context))
+        }
         Python.getInstance().getModule("haven_reticulum")
     }
 

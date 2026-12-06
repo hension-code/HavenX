@@ -1,8 +1,6 @@
 package com.hension.havenx
 
 import android.app.Application
-import com.chaquo.python.Python
-import com.chaquo.python.android.AndroidPlatform
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,9 +14,8 @@ class HavenApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        if (!Python.isStarted()) {
-            Python.start(AndroidPlatform(this))
-        }
+        // Python/Chaquopy runtime is started lazily in ChaquopyReticulumBridge
+        // on the first background Reticulum call to keep cold startup fast.
         appScope.launch {
             SftpCacheManager.trimCache(applicationContext)
         }

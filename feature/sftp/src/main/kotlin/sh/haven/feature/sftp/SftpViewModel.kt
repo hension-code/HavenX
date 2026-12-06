@@ -727,9 +727,7 @@ class SftpViewModel @Inject constructor(
         return try {
             val client = activeSmbClient ?: return false
             if (path == "/") return true
-            val parent = path.trimEnd('/').substringBeforeLast('/', "/")
-            val name = path.trimEnd('/').substringAfterLast('/')
-            client.listDirectory(parent).any { it.name == name && it.isDirectory }
+            client.folderExists(path)
         } catch (_: Exception) {
             false
         }
@@ -747,6 +745,20 @@ class SftpViewModel @Inject constructor(
                 if (mediaType == MediaTypeResolver.MediaType.VIDEO || mediaType == MediaTypeResolver.MediaType.AUDIO) {
                     val isSmbProfile = _isSmbProfile.value
                     val smbClient = if (isSmbProfile) activeSmbClient ?: error("SMB not connected") else null
+                    // Reuse a dedicated preview SFTP channel across HTTP Range requests
+                    // instead of opening/closing a new SSH channel on every seek/chunk.
+                    var cachedPreviewChannel: ChannelSftp? = null
+                    fun getPreviewSftpChannel(): ChannelSftp {
+                        cachedPreviewChannel?.takeIf { it.isConnected }?.let { return it }
+                        val sshSession = sessionManager.getSessionsForProfile(profileId)
+                            .firstOrNull { it.status == sh.haven.core.ssh.SshSessionManager.SessionState.Status.CONNECTED }
+                        val ch = sshSession?.client?.openSftpChannel()
+                            ?: (moshSessionManager.getSshClientForProfile(profileId) as? sh.haven.core.ssh.SshClient)?.openSftpChannel()
+                            ?: (etSessionManager.getSshClientForProfile(profileId) as? sh.haven.core.ssh.SshClient)?.openSftpChannel()
+                            ?: error("Not connected")
+                        cachedPreviewChannel = ch
+                        return ch
+                    }
                     val streamUrl = withContext(Dispatchers.IO) {
                         LocalMediaPreviewServer.register(
                             PreviewByteSource(
@@ -759,15 +771,7 @@ class SftpViewModel @Inject constructor(
                                             smbClient?.downloadRange(entry.path, start, length, output)
                                                 ?: error("SMB not connected")
                                         } else {
-                                            val sshSession = sessionManager.getSessionsForProfile(profileId)
-                                                .firstOrNull { it.status == sh.haven.core.ssh.SshSessionManager.SessionState.Status.CONNECTED }
-                                            
-                                            // Ensure preview channel is localized to avoid UI or task channel freezing
-                                            val channel = sshSession?.client?.openSftpChannel()
-                                                ?: (moshSessionManager.getSshClientForProfile(profileId) as? sh.haven.core.ssh.SshClient)?.openSftpChannel()
-                                                ?: (etSessionManager.getSshClientForProfile(profileId) as? sh.haven.core.ssh.SshClient)?.openSftpChannel()
-                                                ?: error("Not connected")
-                                                
+                                            val channel = getPreviewSftpChannel()
                                             try {
                                                 val monitor = object : SftpProgressMonitor {
                                                     override fun init(op: Int, src: String, dest: String, max: Long) = Unit
@@ -788,8 +792,10 @@ class SftpViewModel @Inject constructor(
                                                         remaining -= read
                                                     }
                                                 }
-                                            } finally {
-                                                if (channel.isConnected) channel.disconnect()
+                                            } catch (e: Exception) {
+                                                runCatching { if (channel.isConnected) channel.disconnect() }
+                                                cachedPreviewChannel = null
+                                                throw e
                                             }
                                         }
                                     }
@@ -841,11 +847,20 @@ class SftpViewModel @Inject constructor(
 
     private fun downloadToFile(profileId: String, entry: SftpEntry, file: File) {
         file.parentFile?.mkdirs()
-        file.outputStream().use { out ->
+        file.outputStream().buffered(64 * 1024).use { out ->
+            var lastEmitMs = 0L
+            fun emitProgress(total: Long, transferred: Long, force: Boolean = false) {
+                val now = System.currentTimeMillis()
+                if (force || now - lastEmitMs >= 250L) {
+                    lastEmitMs = now
+                    _transferProgress.value = TransferProgress(entry.name, total, transferred)
+                }
+            }
+
             if (_isSmbProfile.value) {
                 val client = activeSmbClient ?: throw IllegalStateException("SMB not connected")
                 client.download(entry.path, out) { transferred, total ->
-                    _transferProgress.value = TransferProgress(entry.name, total, transferred)
+                    emitProgress(total, transferred, force = transferred >= total)
                     true
                 }
             } else {
@@ -857,17 +872,17 @@ class SftpViewModel @Inject constructor(
                     override fun init(op: Int, src: String, dest: String, max: Long) {
                         total = if (max == SftpProgressMonitor.UNKNOWN_SIZE) entry.size else max
                         transferred = 0
-                        _transferProgress.value = TransferProgress(entry.name, total, 0)
+                        emitProgress(total, 0, force = true)
                     }
 
                     override fun count(bytes: Long): Boolean {
                         transferred += bytes
-                        _transferProgress.value = TransferProgress(entry.name, total, transferred)
+                        emitProgress(total, transferred)
                         return true
                     }
 
                     override fun end() {
-                        _transferProgress.value = TransferProgress(entry.name, total, total)
+                        emitProgress(total, total, force = true)
                     }
                 }
                 channel.get(entry.path, out, monitor)
@@ -1227,17 +1242,19 @@ class SftpViewModel @Inject constructor(
     private fun sortEntries(entries: List<SftpEntry>, mode: SortMode): List<SftpEntry> {
         val dirs = entries.filter { it.isDirectory }
         val files = entries.filter { !it.isDirectory }
+        val nameAsc = compareBy<SftpEntry, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
+        val nameDesc = compareByDescending<SftpEntry, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
         val sortedDirs = when (mode) {
-            SortMode.NAME_ASC -> dirs.sortedBy { it.name.lowercase() }
-            SortMode.NAME_DESC -> dirs.sortedByDescending { it.name.lowercase() }
-            SortMode.SIZE_ASC -> dirs.sortedBy { it.name.lowercase() }
-            SortMode.SIZE_DESC -> dirs.sortedByDescending { it.name.lowercase() }
+            SortMode.NAME_ASC -> dirs.sortedWith(nameAsc)
+            SortMode.NAME_DESC -> dirs.sortedWith(nameDesc)
+            SortMode.SIZE_ASC -> dirs.sortedWith(nameAsc)
+            SortMode.SIZE_DESC -> dirs.sortedWith(nameDesc)
             SortMode.DATE_ASC -> dirs.sortedBy { it.modifiedTime }
             SortMode.DATE_DESC -> dirs.sortedByDescending { it.modifiedTime }
         }
         val sortedFiles = when (mode) {
-            SortMode.NAME_ASC -> files.sortedBy { it.name.lowercase() }
-            SortMode.NAME_DESC -> files.sortedByDescending { it.name.lowercase() }
+            SortMode.NAME_ASC -> files.sortedWith(nameAsc)
+            SortMode.NAME_DESC -> files.sortedWith(nameDesc)
             SortMode.SIZE_ASC -> files.sortedBy { it.size }
             SortMode.SIZE_DESC -> files.sortedByDescending { it.size }
             SortMode.DATE_ASC -> files.sortedBy { it.modifiedTime }

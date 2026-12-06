@@ -1691,16 +1691,40 @@ private fun DrawScope.drawLine(
     selectionManager: SelectionManager
 ) {
     val y = row * charHeight
-    var x = 0f
+    val baselineY = y + charBaseline
+    val nativeCanvas = drawContext.canvas.nativeCanvas
+    val hasHyperlinks = line.semanticSegments.isNotEmpty()
+    val runBuf = StringBuilder()
 
-    line.cells.forEachIndexed { col, cell ->
+    var runStartX = 0f
+    var runFgArgb = 0
+    var runBold = false
+    var runItalic = false
+    var runUnderline = false
+    var runStrike = false
+
+    fun flushRun() {
+        if (runBuf.isEmpty()) return
+        textPaint.color = runFgArgb
+        textPaint.isFakeBoldText = runBold
+        textPaint.textSkewX = if (runItalic) -0.25f else 0f
+        textPaint.isUnderlineText = runUnderline
+        textPaint.isStrikeThruText = runStrike
+        nativeCanvas.drawText(runBuf, 0, runBuf.length, runStartX, baselineY, textPaint)
+        runBuf.setLength(0)
+    }
+
+    var x = 0f
+    val cells = line.cells
+    for (col in cells.indices) {
+        val cell = cells[col]
         val cellWidth = charWidth * cell.width
 
         // Check if this cell is selected
         val isSelected = selectionManager.isCellSelected(row, col)
 
-        // Check if this cell is part of a hyperlink
-        val isHyperlink = line.getHyperlinkUrlAt(col) != null
+        // Check if this cell is part of a hyperlink (skip scan when line has no segments)
+        val isHyperlink = hasHyperlinks && line.getHyperlinkUrlAt(col) != null
 
         // Determine colors (handle reverse video and selection)
         val fgColor = if (cell.reverse) cell.bgColor else cell.fgColor
@@ -1709,6 +1733,7 @@ private fun DrawScope.drawLine(
         // Draw background (with selection highlight)
         val finalBgColor = if (isSelected) SELECTION_HIGHLIGHT_COLOR else bgColor
         if (finalBgColor != defaultBg || isSelected) {
+            flushRun()
             drawRect(
                 color = finalBgColor,
                 topLeft = Offset(x, y),
@@ -1717,33 +1742,53 @@ private fun DrawScope.drawLine(
         }
 
         // Draw character
-        if (cell.char != ' ' || cell.combiningChars.isNotEmpty()) {
-            val text = buildString {
-                append(cell.char)
-                cell.combiningChars.forEach { append(it) }
+        val hasCombining = cell.combiningChars.isNotEmpty()
+        if (cell.char != ' ' || hasCombining) {
+            val fgArgb = fgColor.toArgb()
+            val underline = cell.underline == 1 || isHyperlink
+            val isBatchableAscii = cell.width == 1 && !hasCombining && cell.char.code in 0x21..0x7E
+
+            if (isBatchableAscii) {
+                if (runBuf.isNotEmpty() && (
+                        runFgArgb != fgArgb ||
+                        runBold != cell.bold ||
+                        runItalic != cell.italic ||
+                        runUnderline != underline ||
+                        runStrike != cell.strike
+                    )
+                ) {
+                    flushRun()
+                }
+                if (runBuf.isEmpty()) {
+                    runStartX = x
+                    runFgArgb = fgArgb
+                    runBold = cell.bold
+                    runItalic = cell.italic
+                    runUnderline = underline
+                    runStrike = cell.strike
+                }
+                runBuf.append(cell.char)
+            } else {
+                flushRun()
+                runBuf.append(cell.char)
+                if (hasCombining) {
+                    for (c in cell.combiningChars) runBuf.append(c)
+                }
+                textPaint.color = fgArgb
+                textPaint.isFakeBoldText = cell.bold
+                textPaint.textSkewX = if (cell.italic) -0.25f else 0f
+                textPaint.isUnderlineText = underline
+                textPaint.isStrikeThruText = cell.strike
+                nativeCanvas.drawText(runBuf, 0, runBuf.length, x, baselineY, textPaint)
+                runBuf.setLength(0)
             }
-
-            // Configure text paint for this cell
-            textPaint.color = fgColor.toArgb()
-            textPaint.isFakeBoldText = cell.bold
-            textPaint.textSkewX = if (cell.italic) -0.25f else 0f
-            // Underline if cell has underline OR if it's a hyperlink
-            textPaint.isUnderlineText = cell.underline == 1 || isHyperlink
-            textPaint.isStrikeThruText = cell.strike
-
-            // Draw text
-            drawContext.canvas.nativeCanvas.drawText(
-                text,
-                x,
-                y + charBaseline,
-                textPaint
-            )
 
             // Draw double underline if needed
             if (cell.underline == 2) {
+                flushRun()
                 drawDoubleUnderline(
                     x = x,
-                    y = y + charBaseline,
+                    y = baselineY,
                     width = cellWidth,
                     color = fgColor
                 )
@@ -1751,18 +1796,22 @@ private fun DrawScope.drawLine(
 
             // Draw curly underline if needed
             if (cell.underline == 3) {
+                flushRun()
                 drawCurlyUnderline(
                     x = x,
-                    y = y + charBaseline,
+                    y = baselineY,
                     width = cellWidth,
                     charWidth = charWidth,
                     color = fgColor
                 )
             }
+        } else if (runBuf.isNotEmpty()) {
+            flushRun()
         }
 
         x += cellWidth
     }
+    flushRun()
 }
 
 /**

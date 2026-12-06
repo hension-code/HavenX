@@ -642,14 +642,18 @@ fun ConnectionsScreen(
                 // Build tree: top-level profiles first, then dependents nested beneath.
                 // A profile is a child if it has a jumpProfileId (SSH multihop) or
                 // rdpSshProfileId (RDP tunnelled through SSH).
-                val profileMap = connections.associateBy { it.id }
-                val dependentsByParent = connections
-                    .mapNotNull { profile ->
-                        val parentId = profile.jumpProfileId ?: profile.rdpSshProfileId
-                        if (parentId != null && parentId in profileMap) parentId to profile else null
-                    }
-                    .groupBy({ it.first }, { it.second })
-                val renderedAsChild = dependentsByParent.values.flatten().map { it.id }.toSet()
+                val (profileMap, dependentsByParent, topLevel) = remember(connections) {
+                    val map = connections.associateBy { it.id }
+                    val deps = connections
+                        .mapNotNull { profile ->
+                            val parentId = profile.jumpProfileId ?: profile.rdpSshProfileId
+                            if (parentId != null && parentId in map) parentId to profile else null
+                        }
+                        .groupBy({ it.first }, { it.second })
+                    val childIds = deps.values.flatten().map { it.id }.toSet()
+                    val roots = connections.filter { it.id !in childIds }
+                    Triple(map, deps, roots)
+                }
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -662,15 +666,14 @@ fun ConnectionsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     // Top-level: no jump host, or jump host not in saved profiles (orphan)
-                    val topLevel = connections.filter { it.id !in renderedAsChild }
                     topLevel.forEach { profile ->
                         item(key = profile.id) {
                             ConnectionTreeItem(
                                 profile = profile,
                                 indent = 0,
                                 isLastChild = false,
-                                profileStatuses = profileStatuses,
-                                profileColors = profileColors,
+                                profileStatus = profileStatuses[profile.id],
+                                profileColor = profileColors[profile.id],
                                 isConnecting = connectingProfileId == profile.id,
                                 hasKeys = sshKeys.isNotEmpty(),
                                 hasDependents = profile.id in dependentsByParent,
@@ -694,8 +697,8 @@ fun ConnectionsScreen(
                                     profile = dep,
                                     indent = 1,
                                     isLastChild = index == deps.lastIndex,
-                                    profileStatuses = profileStatuses,
-                                    profileColors = profileColors,
+                                    profileStatus = profileStatuses[dep.id],
+                                    profileColor = profileColors[dep.id],
                                     isConnecting = connectingProfileId == dep.id,
                                     hasKeys = sshKeys.isNotEmpty(),
                                     hasDependents = false,
@@ -787,8 +790,8 @@ private fun ConnectionTreeItem(
     profile: ConnectionProfile,
     indent: Int,
     isLastChild: Boolean,
-    profileStatuses: Map<String, ProfileStatus>,
-    profileColors: Map<String, Color>,
+    profileStatus: ProfileStatus?,
+    profileColor: Color?,
     isConnecting: Boolean,
     hasKeys: Boolean,
     hasDependents: Boolean,
@@ -804,7 +807,6 @@ private fun ConnectionTreeItem(
     onPortForwards: () -> Unit,
     onNewSession: () -> Unit,
 ) {
-    val profileStatus = profileStatuses[profile.id]
     var showMenu by remember { mutableStateOf(false) }
     var showDropdownMenu by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
@@ -880,7 +882,7 @@ private fun ConnectionTreeItem(
                     .border(
                         width = 1.dp,
                         color = if (profileStatus == ProfileStatus.CONNECTED) {
-                            (profileColors[profile.id] ?: MaterialTheme.colorScheme.primary).copy(alpha = 0.45f)
+                            (profileColor ?: MaterialTheme.colorScheme.primary).copy(alpha = 0.45f)
                         } else {
                             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.38f)
                         },
@@ -958,7 +960,7 @@ private fun ConnectionTreeItem(
                                     modifier = Modifier
                                         .size(9.dp)
                                         .clip(CircleShape)
-                                        .background(profileColors[profile.id] ?: Color(0xFF4CAF50)),
+                                        .background(profileColor ?: Color(0xFF4CAF50)),
                                 )
                                 ProfileStatus.ERROR -> Box(
                                     modifier = Modifier

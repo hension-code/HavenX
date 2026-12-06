@@ -194,7 +194,11 @@ fun SftpScreen(
         pendingSmbProfileId?.let { viewModel.setPendingSmbProfile(it) }
     }
 
-    viewModel.syncConnectedProfiles()
+    LaunchedEffect(isActive) {
+        if (isActive) {
+            viewModel.syncConnectedProfiles()
+        }
+    }
 
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -1232,6 +1236,17 @@ internal data class FileVisual(
 internal fun resolveFileVisual(entry: SftpEntry): FileVisual =
     resolveFileVisualByName(entry.name, entry.isDirectory)
 
+private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "svg")
+private val VIDEO_EXTENSIONS = setOf("mp4", "m4v", "mkv", "mov", "avi", "webm", "ts")
+private val AUDIO_EXTENSIONS = setOf("mp3", "wav", "flac", "aac", "m4a", "ogg", "opus")
+private val PDF_EXTENSIONS = setOf("pdf")
+private val TEXT_EXTENSIONS = setOf("txt", "md", "rtf", "log")
+private val CODE_EXTENSIONS = setOf(
+    "kt", "java", "js", "ts", "tsx", "jsx", "py", "go", "rs", "c", "cpp", "h",
+    "css", "html", "xml", "json", "yaml", "yml", "sh", "bat", "ps1",
+)
+private val ARCHIVE_EXTENSIONS = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz")
+
 internal fun resolveFileVisualByName(name: String, isDirectory: Boolean = false): FileVisual {
     if (isDirectory) {
         return FileVisual(
@@ -1243,55 +1258,45 @@ internal fun resolveFileVisualByName(name: String, isDirectory: Boolean = false)
     }
 
     val ext = name.substringAfterLast('.', "").lowercase()
-    val imageExt = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "svg")
-    val videoExt = setOf("mp4", "m4v", "mkv", "mov", "avi", "webm", "ts")
-    val audioExt = setOf("mp3", "wav", "flac", "aac", "m4a", "ogg", "opus")
-    val pdfExt = setOf("pdf")
-    val textExt = setOf("txt", "md", "rtf", "log")
-    val codeExt = setOf(
-        "kt", "java", "js", "ts", "tsx", "jsx", "py", "go", "rs", "c", "cpp", "h",
-        "css", "html", "xml", "json", "yaml", "yml", "sh", "bat", "ps1"
-    )
-    val archiveExt = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz")
 
     return when {
-        ext in imageExt -> FileVisual(
+        ext in IMAGE_EXTENSIONS -> FileVisual(
             icon = Icons.Filled.Image,
             zhLabel = "图片",
             enLabel = "Image",
             tintColor = { it.tertiary },
         )
-        ext in videoExt -> FileVisual(
+        ext in VIDEO_EXTENSIONS -> FileVisual(
             icon = Icons.Filled.Movie,
             zhLabel = "视频",
             enLabel = "Video",
             tintColor = { it.secondary },
         )
-        ext in audioExt -> FileVisual(
+        ext in AUDIO_EXTENSIONS -> FileVisual(
             icon = Icons.Filled.MusicNote,
             zhLabel = "音频",
             enLabel = "Audio",
             tintColor = { it.secondary },
         )
-        ext in pdfExt -> FileVisual(
+        ext in PDF_EXTENSIONS -> FileVisual(
             icon = Icons.Filled.PictureAsPdf,
             zhLabel = "PDF 文档",
             enLabel = "PDF document",
             tintColor = { it.error },
         )
-        ext in codeExt -> FileVisual(
+        ext in CODE_EXTENSIONS -> FileVisual(
             icon = Icons.Filled.Code,
             zhLabel = "代码文件",
             enLabel = "Code file",
             tintColor = { it.primary },
         )
-        ext in textExt -> FileVisual(
+        ext in TEXT_EXTENSIONS -> FileVisual(
             icon = Icons.Filled.TextSnippet,
             zhLabel = "文本文件",
             enLabel = "Text file",
             tintColor = { it.onSurfaceVariant },
         )
-        ext in archiveExt -> FileVisual(
+        ext in ARCHIVE_EXTENSIONS -> FileVisual(
             icon = Icons.Filled.Archive,
             zhLabel = "压缩文件",
             enLabel = "Archive",

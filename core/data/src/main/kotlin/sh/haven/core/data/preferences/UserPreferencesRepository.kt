@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import sh.haven.core.security.KeyEncryption
@@ -45,19 +46,19 @@ class UserPreferencesRepository @Inject constructor(
 
     val biometricEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[biometricEnabledKey] ?: false
-    }
+    }.distinctUntilChanged()
 
     val terminalFontSize: Flow<Int> = dataStore.data.map { prefs ->
         prefs[terminalFontSizeKey] ?: DEFAULT_FONT_SIZE
-    }
+    }.distinctUntilChanged()
 
     val terminalFont: Flow<TerminalFont> = dataStore.data.map { prefs ->
         TerminalFont.fromString(prefs[terminalFontKey])
-    }
+    }.distinctUntilChanged()
 
     val sessionManager: Flow<SessionManager> = dataStore.data.map { prefs ->
         SessionManager.fromString(prefs[sessionManagerKey])
-    }
+    }.distinctUntilChanged()
 
     suspend fun setSessionManager(manager: SessionManager) {
         dataStore.edit { prefs ->
@@ -73,11 +74,11 @@ class UserPreferencesRepository @Inject constructor(
 
     val theme: Flow<ThemeMode> = dataStore.data.map { prefs ->
         ThemeMode.fromString(prefs[themeKey])
-    }
+    }.distinctUntilChanged()
 
     val languageMode: Flow<LanguageMode> = dataStore.data.map { prefs ->
         LanguageMode.fromString(prefs[languageModeKey])
-    }
+    }.distinctUntilChanged()
 
     suspend fun setTerminalFontSize(sizeSp: Int) {
         dataStore.edit { prefs ->
@@ -103,25 +104,29 @@ class UserPreferencesRepository @Inject constructor(
         }
     }
 
-    val reticulumRpcKey: Flow<String?> = dataStore.data.map { prefs ->
-        // Decrypt at the repository boundary — the stored value is Tink-encrypted
-        // (prefixed with "ENC$"). Legacy plaintext values are returned as-is and
-        // re-encrypted on the next setReticulumConfig call.
-        prefs[reticulumRpcKeyKey]?.let { KeyEncryption.decryptString(context, it) }
-    }
+    val reticulumRpcKey: Flow<String?> = dataStore.data
+        .map { prefs -> prefs[reticulumRpcKeyKey] }
+        .distinctUntilChanged()
+        .map { raw ->
+            // Decrypt at the repository boundary — the stored value is Tink-encrypted
+            // (prefixed with "ENC$"). Legacy plaintext values are returned as-is and
+            // re-encrypted on the next setReticulumConfig call.
+            raw?.let { KeyEncryption.decryptString(context, it) }
+        }
+        .distinctUntilChanged()
 
     val reticulumHost: Flow<String> = dataStore.data.map { prefs ->
         prefs[reticulumHostKey] ?: DEFAULT_RETICULUM_HOST
-    }
+    }.distinctUntilChanged()
 
     val reticulumPort: Flow<Int> = dataStore.data.map { prefs ->
         prefs[reticulumPortKey] ?: DEFAULT_RETICULUM_PORT
-    }
+    }.distinctUntilChanged()
 
     val reticulumConfigured: Flow<Boolean> = dataStore.data.map { prefs ->
         // A key entry exists whether stored as plaintext (legacy) or encrypted.
         prefs[reticulumRpcKeyKey] != null
-    }
+    }.distinctUntilChanged()
 
     suspend fun setReticulumConfig(rpcKey: String, host: String, port: Int) {
         dataStore.edit { prefs ->
@@ -142,28 +147,29 @@ class UserPreferencesRepository @Inject constructor(
      * Toolbar layout as a [ToolbarLayout]. Migrates from legacy row1/row2
      * comma-separated format on first read if needed.
      */
-    val toolbarLayout: Flow<ToolbarLayout> = dataStore.data.map { prefs ->
-        val json = prefs[toolbarLayoutKey]
-        if (json != null) {
-            ToolbarLayout.fromJson(json)
-        } else {
-            // Migrate from legacy formats
-            val row1 = prefs[toolbarRow1Key]
-            val row2 = prefs[toolbarRow2Key]
-            if (row1 != null || row2 != null) {
-                ToolbarLayout.fromLegacy(
-                    row1 ?: DEFAULT_TOOLBAR_ROW1,
-                    row2 ?: DEFAULT_TOOLBAR_ROW2,
-                )
+    val toolbarLayout: Flow<ToolbarLayout> = dataStore.data
+        .map { prefs -> Triple(prefs[toolbarLayoutKey], prefs[toolbarRow1Key], prefs[toolbarRow2Key]) }
+        .distinctUntilChanged()
+        .map { (json, row1, row2) ->
+            if (json != null) {
+                ToolbarLayout.fromJson(json)
             } else {
-                ToolbarLayout.DEFAULT
+                // Migrate from legacy formats
+                if (row1 != null || row2 != null) {
+                    ToolbarLayout.fromLegacy(
+                        row1 ?: DEFAULT_TOOLBAR_ROW1,
+                        row2 ?: DEFAULT_TOOLBAR_ROW2,
+                    )
+                } else {
+                    ToolbarLayout.DEFAULT
+                }
             }
         }
-    }
+        .distinctUntilChanged()
 
     val toolbarLayoutJson: Flow<String> = dataStore.data.map { prefs ->
         prefs[toolbarLayoutKey] ?: ToolbarLayout.DEFAULT.toJson()
-    }
+    }.distinctUntilChanged()
 
     suspend fun setToolbarLayout(layout: ToolbarLayout) {
         dataStore.edit { prefs ->
@@ -184,10 +190,13 @@ class UserPreferencesRepository @Inject constructor(
         }
     }
 
-    val terminalComboKeys: Flow<List<TerminalComboKey>> = dataStore.data.map { prefs ->
-        val json = prefs[terminalComboKeysKey]
-        if (json == null) TerminalComboKeys.PRESETS else TerminalComboKeys.fromJson(json)
-    }
+    val terminalComboKeys: Flow<List<TerminalComboKey>> = dataStore.data
+        .map { prefs -> prefs[terminalComboKeysKey] }
+        .distinctUntilChanged()
+        .map { json ->
+            if (json == null) TerminalComboKeys.PRESETS else TerminalComboKeys.fromJson(json)
+        }
+        .distinctUntilChanged()
 
     suspend fun setTerminalComboKeys(keys: List<TerminalComboKey>) {
         dataStore.edit { prefs ->
@@ -201,7 +210,7 @@ class UserPreferencesRepository @Inject constructor(
      */
     val sessionCommandOverride: Flow<String?> = dataStore.data.map { prefs ->
         prefs[sessionCommandOverrideKey]
-    }
+    }.distinctUntilChanged()
 
     suspend fun setSessionCommandOverride(command: String?) {
         dataStore.edit { prefs ->
@@ -215,7 +224,7 @@ class UserPreferencesRepository @Inject constructor(
 
     val sftpSortMode: Flow<String> = dataStore.data.map { prefs ->
         prefs[sftpSortModeKey] ?: "NAME_ASC"
-    }
+    }.distinctUntilChanged()
 
     suspend fun setSftpSortMode(mode: String) {
         dataStore.edit { prefs ->
@@ -225,7 +234,7 @@ class UserPreferencesRepository @Inject constructor(
 
     val sftpShowHidden: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[sftpShowHiddenKey] ?: false
-    }
+    }.distinctUntilChanged()
 
     suspend fun setSftpShowHidden(showHidden: Boolean) {
         dataStore.edit { prefs ->
@@ -249,9 +258,11 @@ class UserPreferencesRepository @Inject constructor(
         }
     }
 
-    fun sftpFavoriteDirs(profileId: String): Flow<Set<String>> = dataStore.data.map { prefs ->
-        decodeScopedEntries(prefs[sftpFavoriteDirsKey].orEmpty(), profileId).toSet()
-    }
+    fun sftpFavoriteDirs(profileId: String): Flow<Set<String>> = dataStore.data
+        .map { prefs -> prefs[sftpFavoriteDirsKey] }
+        .distinctUntilChanged()
+        .map { raw -> decodeScopedEntries(raw.orEmpty(), profileId).toSet() }
+        .distinctUntilChanged()
 
     suspend fun addSftpFavoriteDir(profileId: String, path: String) {
         dataStore.edit { prefs ->
@@ -292,7 +303,7 @@ class UserPreferencesRepository @Inject constructor(
 
     val terminalColorScheme: Flow<TerminalColorScheme> = dataStore.data.map { prefs ->
         TerminalColorScheme.fromString(prefs[terminalColorSchemeKey])
-    }
+    }.distinctUntilChanged()
 
     suspend fun setTerminalColorScheme(scheme: TerminalColorScheme) {
         dataStore.edit { prefs ->
@@ -331,7 +342,7 @@ class UserPreferencesRepository @Inject constructor(
 
     val lockTimeout: Flow<LockTimeout> = dataStore.data.map { prefs ->
         LockTimeout.fromString(prefs[lockTimeoutKey])
-    }
+    }.distinctUntilChanged()
 
     suspend fun setLockTimeout(timeout: LockTimeout) {
         dataStore.edit { prefs ->

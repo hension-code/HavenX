@@ -51,6 +51,7 @@ private class EmulatorWriteBuffer(private val emulator: () -> TerminalEmulator?)
     private var buffer = ByteArray(8192)
     private var length = 0
     private var drainScheduled = false
+    private var lastDrainMs = 0L
 
     fun append(data: ByteArray, offset: Int, len: Int) {
         synchronized(lock) {
@@ -61,7 +62,12 @@ private class EmulatorWriteBuffer(private val emulator: () -> TerminalEmulator?)
             length += len
             if (!drainScheduled) {
                 drainScheduled = true
-                mainHandler.post(::drain)
+                val elapsed = System.currentTimeMillis() - lastDrainMs
+                if (elapsed >= FRAME_INTERVAL_MS) {
+                    mainHandler.post(::drain)
+                } else {
+                    mainHandler.postDelayed(::drain, FRAME_INTERVAL_MS - elapsed)
+                }
             }
         }
     }
@@ -74,10 +80,20 @@ private class EmulatorWriteBuffer(private val emulator: () -> TerminalEmulator?)
             copy = buffer.copyOf(copyLen)
             length = 0
             drainScheduled = false
+            lastDrainMs = System.currentTimeMillis()
+            // Reclaim oversized buffer after burst output (e.g. cat large file)
+            if (buffer.size > MAX_RETAINED_BUFFER_BYTES) {
+                buffer = ByteArray(8192)
+            }
         }
         if (copyLen > 0) {
             emulator()?.writeInput(copy, 0, copyLen)
         }
+    }
+
+    private companion object {
+        const val FRAME_INTERVAL_MS = 16L
+        const val MAX_RETAINED_BUFFER_BYTES = 65_536
     }
 }
 
@@ -488,7 +504,7 @@ class TerminalViewModel @Inject constructor(
             val sshSessionId = session.sessionId
             val reconnectingFlow = sessionManager.sessions
                 .map { it[sshSessionId]?.status == SessionState.Status.RECONNECTING }
-                .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
             currentTabs.add(
                 TerminalTab(

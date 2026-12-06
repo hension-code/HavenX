@@ -1,4 +1,7 @@
 package com.hension.havenx.navigation
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Column
@@ -32,6 +35,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -53,10 +57,26 @@ fun HavenNavHost(
     val screens = Screen.entries
     val pagerState = rememberPagerState { screens.size }
     val coroutineScope = rememberCoroutineScope()
-    val terminalFontSize by preferencesRepository.terminalFontSize
-        .collectAsState(initial = UserPreferencesRepository.DEFAULT_FONT_SIZE)
-    val toolbarLayout by preferencesRepository.toolbarLayout
-        .collectAsState(initial = sh.haven.core.data.preferences.ToolbarLayout.DEFAULT)
+    val pageAlpha = remember { Animatable(1f) }
+
+    fun navigateToPage(targetIndex: Int) {
+        if (targetIndex == pagerState.currentPage && !pagerState.isScrollInProgress) return
+        coroutineScope.launch {
+            if (abs(targetIndex - pagerState.currentPage) > 1) {
+                // Non-adjacent switch: jump directly with a subtle fade-in instead of
+                // flashing across intermediate tabs and triggering their effects.
+                pageAlpha.snapTo(0.85f)
+                pagerState.scrollToPage(targetIndex)
+                pageAlpha.animateTo(1f, animationSpec = tween(160, easing = FastOutSlowInEasing))
+            } else {
+                // Adjacent switch: crisp smooth slide.
+                pagerState.animateScrollToPage(
+                    page = targetIndex,
+                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                )
+            }
+        }
+    }
 
     // Profile ID to focus when navigating to terminal
     var pendingTerminalProfileId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -101,7 +121,7 @@ fun HavenNavHost(
                     NavigationBar(tonalElevation = 2.dp) {
                         screens.forEachIndexed { index, screen ->
                             val label = stringResource(screen.labelRes)
-                            val selected = pagerState.currentPage == index
+                            val selected = pagerState.targetPage == index
                             NavigationBarItem(
                                 icon = {
                                     Icon(
@@ -119,11 +139,7 @@ fun HavenNavHost(
                                     )
                                 },
                                 selected = selected,
-                                onClick = {
-                                    coroutineScope.launch {
-                                        pagerState.animateScrollToPage(index)
-                                    }
-                                },
+                                onClick = { navigateToPage(index) },
                             )
                         }
                     }
@@ -133,25 +149,23 @@ fun HavenNavHost(
     ) { innerPadding ->
         HorizontalPager(
             state = pagerState,
+            beyondViewportPageCount = 1,
             userScrollEnabled = pagerState.currentPage != Screen.Terminal.ordinal,
             modifier = Modifier
                 .padding(innerPadding)
                 .consumeWindowInsets(innerPadding)
-                .imePadding(),
+                .imePadding()
+                .graphicsLayer { alpha = pageAlpha.value },
         ) { page ->
             when (screens[page]) {
                 Screen.Connections -> ConnectionsScreen(
                     onNavigateToTerminal = { profileId ->
                         pendingTerminalProfileId = profileId
-                        coroutineScope.launch {
-                            pagerState.animateScrollToPage(Screen.Terminal.ordinal)
-                        }
+                        navigateToPage(Screen.Terminal.ordinal)
                     },
                     onNavigateToNewSession = { profileId ->
                         pendingNewSessionProfileId = profileId
-                        coroutineScope.launch {
-                            pagerState.animateScrollToPage(Screen.Terminal.ordinal)
-                        }
+                        navigateToPage(Screen.Terminal.ordinal)
                     },
                     onNavigateToVnc = { host, port, password ->
                         pendingVncHost = host
@@ -159,9 +173,7 @@ fun HavenNavHost(
                         pendingVncPassword = password
                         pendingVncSshForward = false
                         pendingVncSshSessionId = null
-                        coroutineScope.launch {
-                            pagerState.animateScrollToPage(Screen.Desktop.ordinal)
-                        }
+                        navigateToPage(Screen.Desktop.ordinal)
                     },
                     onNavigateToRdp = { host, port, username, password, domain, sshForward, sshProfileId, sshSessionId ->
                         pendingRdpHost = host
@@ -172,18 +184,18 @@ fun HavenNavHost(
                         pendingRdpSshForward = sshForward
                         pendingRdpSshProfileId = sshProfileId
                         pendingRdpSshSessionId = sshSessionId
-                        coroutineScope.launch {
-                            pagerState.animateScrollToPage(Screen.Desktop.ordinal)
-                        }
+                        navigateToPage(Screen.Desktop.ordinal)
                     },
                     onNavigateToSmb = { profileId ->
                         pendingSmbProfileId = profileId
-                        coroutineScope.launch {
-                            pagerState.animateScrollToPage(Screen.Sftp.ordinal)
-                        }
+                        navigateToPage(Screen.Sftp.ordinal)
                     },
                 )
                 Screen.Terminal -> {
+                    val terminalFontSize by preferencesRepository.terminalFontSize
+                        .collectAsState(initial = UserPreferencesRepository.DEFAULT_FONT_SIZE)
+                    val toolbarLayout by preferencesRepository.toolbarLayout
+                        .collectAsState(initial = sh.haven.core.data.preferences.ToolbarLayout.DEFAULT)
                     TerminalScreen(
                         navigateToProfileId = pendingTerminalProfileId,
                         newSessionProfileId = pendingNewSessionProfileId,
@@ -191,9 +203,7 @@ fun HavenNavHost(
                         fontSize = terminalFontSize,
                         toolbarLayout = toolbarLayout,
                         onNavigateToConnections = {
-                            coroutineScope.launch {
-                                pagerState.animateScrollToPage(Screen.Connections.ordinal)
-                            }
+                            navigateToPage(Screen.Connections.ordinal)
                         },
                         onNavigateToVnc = { host, port, password, sshForward, sshSessionId ->
                             pendingVncHost = host
@@ -201,9 +211,7 @@ fun HavenNavHost(
                             pendingVncPassword = password
                             pendingVncSshForward = sshForward
                             pendingVncSshSessionId = sshSessionId
-                            coroutineScope.launch {
-                                pagerState.animateScrollToPage(Screen.Desktop.ordinal)
-                            }
+                            navigateToPage(Screen.Desktop.ordinal)
                         },
                         onSelectionActiveChanged = { terminalSelectionActive = it },
                         terminalModifier = if (terminalSelectionActive) Modifier
@@ -221,6 +229,8 @@ fun HavenNavHost(
                     }
                 }
                 Screen.Desktop -> {
+                    val toolbarLayout by preferencesRepository.toolbarLayout
+                        .collectAsState(initial = sh.haven.core.data.preferences.ToolbarLayout.DEFAULT)
                     val consumePending = {
                         pendingVncHost = null
                         pendingVncPort = null
@@ -259,7 +269,7 @@ fun HavenNavHost(
                 Screen.Sftp -> {
                     SftpScreen(
                         pendingSmbProfileId = pendingSmbProfileId,
-                        isActive = pagerState.currentPage == Screen.Sftp.ordinal,
+                        isActive = pagerState.settledPage == Screen.Sftp.ordinal,
                     )
                     LaunchedEffect(pendingSmbProfileId) {
                         if (pendingSmbProfileId != null) {
@@ -315,7 +325,12 @@ private fun Modifier.pagerSwipeOverride(
                 totalX > threshold -> pagerState.currentPage - 1
                 else -> pagerState.currentPage
             }.coerceIn(0, pagerState.pageCount - 1)
-            scope.launch { pagerState.animateScrollToPage(target) }
+            scope.launch {
+                pagerState.animateScrollToPage(
+                    page = target,
+                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                )
+            }
         }
     }
 }

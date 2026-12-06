@@ -250,7 +250,7 @@ internal class TerminalEmulatorImpl(
     private var terminalTitle = ""
 
     // Scrollback buffer
-    private val scrollback = mutableListOf<TerminalLine>()
+    private val scrollback = ArrayDeque<TerminalLine>()
     private val maxScrollbackLines = 1000
     // Cached immutable copy of scrollback - only recreate when scrollback changes
     private var scrollbackSnapshot: List<TerminalLine> = emptyList()
@@ -542,15 +542,14 @@ internal class TerminalEmulatorImpl(
 
             val line = TerminalLine(row = -1, cells = cellList, softWrapped = softWrapped, semanticSegments = line0Segments)
 
-            scrollback.add(line)
+            scrollback.addLast(line)
             if (scrollback.size > maxScrollbackLines) {
-                scrollback.removeAt(0)
+                scrollback.removeFirst()
             }
             scrollbackDirty = true
 
-            // SECOND: Shift semantic segments up by 1 row (line N's segments move to line N-1)
-            // This simulates what happens when the screen scrolls up
-            if (currentLines.size > 1) {
+            // SECOND: Shift semantic segments up by 1 row only if any line actually has segments
+            if (currentLines.size > 1 && currentLines.any { it.semanticSegments.isNotEmpty() }) {
                 val newLines = currentLines.toMutableList()
                 // Shift segments from line N to line N-1
                 for (row in 0 until currentLines.size - 1) {
@@ -578,7 +577,7 @@ internal class TerminalEmulatorImpl(
         synchronized(damageLock) {
             if (scrollback.isEmpty()) return 0
 
-            val line = scrollback.removeAt(scrollback.size - 1)
+            val line = scrollback.removeLast()
             scrollbackDirty = true
 
             // Convert TerminalLine.Cell back to ScreenCell (reverse of pushScrollbackLine)
@@ -852,26 +851,27 @@ internal class TerminalEmulatorImpl(
                 val char = cellRun.chars[charIndex]
                 if (char == 0.toChar()) break
 
-                val combiningChars = mutableListOf<Char>()
+                var combiningChars: MutableList<Char>? = null
                 charIndex++
 
                 // Handle surrogate pairs (characters > U+FFFF like emoji)
                 if (char.isHighSurrogate() && charIndex < cellRun.chars.size) {
                     val nextChar = cellRun.chars[charIndex]
                     if (nextChar.isLowSurrogate()) {
-                        combiningChars.add(nextChar)
+                        combiningChars = mutableListOf(nextChar)
                         charIndex++
                     }
                 }
 
                 // Collect combining characters
                 while (charIndex < cellRun.chars.size && isCombiningCharacter(cellRun.chars[charIndex])) {
+                    if (combiningChars == null) combiningChars = mutableListOf()
                     combiningChars.add(cellRun.chars[charIndex])
                     charIndex++
                 }
 
                 // Determine cell width
-                val width = if (combiningChars.isNotEmpty() && combiningChars[0].isLowSurrogate()) {
+                val width = if (combiningChars != null && combiningChars[0].isLowSurrogate()) {
                     val codepoint = Character.toCodePoint(char, combiningChars[0])
                     if (isFullwidthCodepoint(codepoint)) 2 else 1
                 } else {
@@ -881,7 +881,7 @@ internal class TerminalEmulatorImpl(
                 cells.add(
                     TerminalLine.Cell(
                         char = char,
-                        combiningChars = combiningChars,
+                        combiningChars = combiningChars ?: emptyList(),
                         fgColor = fgColor,
                         bgColor = bgColor,
                         bold = cellRun.bold,

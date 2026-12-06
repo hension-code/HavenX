@@ -28,7 +28,7 @@ import androidx.room.PrimaryKey
             onDelete = ForeignKey.CASCADE,
         )
     ],
-    indices = [Index("profileId"), Index("updatedAt")],
+    indices = [Index("profileId"), Index("updatedAt"), Index("state")],
 )
 data class DownloadRecord(
     @PrimaryKey

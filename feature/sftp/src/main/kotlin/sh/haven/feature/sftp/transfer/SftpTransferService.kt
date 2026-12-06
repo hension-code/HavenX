@@ -26,6 +26,8 @@ class SftpTransferService : Service() {
 
     private val scope = CoroutineScope(Dispatchers.Main + Job())
     private var isForeground = false
+    private var lastNotifyMs = 0L
+    private var lastActiveCount = -1
 
     override fun onCreate() {
         super.onCreate()
@@ -72,12 +74,19 @@ class SftpTransferService : Service() {
                                 startForeground(NOTIFICATION_ID, notification)
                             }
                             isForeground = true
+                            lastNotifyMs = System.currentTimeMillis()
+                            lastActiveCount = downloading.size
                         } catch (e: Exception) {
                             // Ignored
                         }
                     } else {
-                        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                        manager.notify(NOTIFICATION_ID, notification)
+                        val now = System.currentTimeMillis()
+                        if (downloading.size != lastActiveCount || now - lastNotifyMs >= 500L) {
+                            lastNotifyMs = now
+                            lastActiveCount = downloading.size
+                            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                            manager.notify(NOTIFICATION_ID, notification)
+                        }
                     }
                 }
             }

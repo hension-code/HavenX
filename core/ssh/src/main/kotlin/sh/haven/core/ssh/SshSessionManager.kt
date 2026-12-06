@@ -65,6 +65,11 @@ class SshSessionManager @Inject constructor(
         Thread(r, "ssh-session-io").apply { isDaemon = true }
     }
 
+    /** Separate pool for reconnect backoff/handshake so one reconnecting session never blocks tearDown or other sessions. */
+    private val reconnectExecutor = Executors.newCachedThreadPool { r ->
+        Thread(r, "ssh-reconnect").apply { isDaemon = true }
+    }
+
     val activeSessions: List<SessionState>
         get() = _sessions.value.values.filter {
             it.status == SessionState.Status.CONNECTED ||
@@ -160,7 +165,7 @@ class SshSessionManager @Inject constructor(
                     Log.d(TAG, "Session $sessionId disconnected unexpectedly")
                     val sess = _sessions.value[sessionId]
                     if (sess?.connectionConfig != null) {
-                        ioExecutor.execute { attemptReconnect(sessionId) }
+                        reconnectExecutor.execute { attemptReconnect(sessionId) }
                     } else {
                         updateStatus(sessionId, SessionState.Status.DISCONNECTED)
                     }

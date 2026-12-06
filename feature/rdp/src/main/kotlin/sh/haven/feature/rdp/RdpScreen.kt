@@ -118,6 +118,10 @@ fun RdpScreen(
     val zh = Locale.current.language == "zh"
     val connected by viewModel.connected.collectAsState()
 
+    LaunchedEffect(isActive) {
+        viewModel.setActive(isActive)
+    }
+
     // Auto-connect when navigated from a saved profile
     LaunchedEffect(pendingHost, pendingSshSessionId) {
         if (pendingHost != null && pendingPassword != null) {

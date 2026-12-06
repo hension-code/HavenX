@@ -112,7 +112,7 @@ class SftpTransferManager @Inject constructor(
         withContext(Dispatchers.IO) {
             val outputStream = context.contentResolver.openOutputStream(destUri, mode)
                 ?: throw IllegalStateException("Cannot open output stream")
-            outputStream.use { out ->
+            outputStream.buffered(128 * 1024).use { out ->
                 if (task.isSmb) {
                     val client = smbSessionManager.getClientForProfile(task.profileId)
                         ?: throw IllegalStateException("SMB not connected")
@@ -177,7 +177,7 @@ class SftpTransferManager @Inject constructor(
         withContext(Dispatchers.IO) {
             val inputStream = context.contentResolver.openInputStream(sourceUri)
                 ?: throw IllegalStateException("Cannot open input stream")
-            inputStream.use { input ->
+            inputStream.buffered(128 * 1024).use { input ->
                 if (task.isSmb) {
                     val client = smbSessionManager.getClientForProfile(task.profileId)
                         ?: throw IllegalStateException("SMB not connected")
@@ -229,7 +229,7 @@ class SftpTransferManager @Inject constructor(
         withContext(Dispatchers.IO) {
             val inputStream = context.contentResolver.openInputStream(sourceUri)
                 ?: throw IllegalStateException("Cannot open input stream")
-            inputStream.use { input ->
+            inputStream.buffered(128 * 1024).use { input ->
                 if (isSmb) {
                     val client = smbSessionManager.getClientForProfile(profileId)
                         ?: throw IllegalStateException("SMB not connected")

@@ -344,8 +344,14 @@ class ConnectionsViewModel @Inject constructor(
     fun refreshDiscoveredDestinations() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                // Speculatively connect to Sideband if RNS isn't initialised yet
+                // Avoid starting the Python/Chaquopy runtime on cold start when the user
+                // has neither configured Reticulum nor saved any Reticulum profiles.
                 if (!reticulumBridge.isInitialised()) {
+                    val hasReticulumProfiles = connections.value.any { it.isReticulum }
+                    val isConfigured = preferencesRepository.reticulumConfigured.first()
+                    if (!hasReticulumProfiles && !isConfigured) {
+                        return@launch
+                    }
                     Log.d(TAG, "RNS not initialised, probing for Sideband...")
                     val configDir = File(appContext.filesDir, "reticulum")
                         .apply { mkdirs() }.absolutePath
@@ -1629,7 +1635,7 @@ class ConnectionsViewModel @Inject constructor(
     }
 
     fun deployKey(profile: ConnectionProfile, keyId: String, password: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             _error.value = null
             val key = sshKeyRepository.getById(keyId)
             if (key == null) {

@@ -36,6 +36,8 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ColorLens
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.FontDownload
 import androidx.compose.material.icons.filled.Timer
@@ -1467,16 +1469,24 @@ private fun ComboKeysAndSnippetsDialog(
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     )
                                                 }
-                                                TextButton(onClick = {
+                                                IconButton(onClick = {
                                                     editingKey = key
                                                     showEditor = true
                                                 }) {
-                                                    Text(stringResource(R.string.edit))
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Edit,
+                                                        contentDescription = stringResource(R.string.edit),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
                                                 }
-                                                TextButton(onClick = {
+                                                IconButton(onClick = {
                                                     saveOrdered(orderedKeys.filterNot { it.id == key.id })
                                                 }) {
-                                                    Text(stringResource(R.string.delete))
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Delete,
+                                                        contentDescription = stringResource(R.string.delete),
+                                                        tint = MaterialTheme.colorScheme.error,
+                                                    )
                                                 }
                                             }
                                             if (!isDragging && key.id != orderedKeys.last().id) {
@@ -1574,17 +1584,25 @@ private fun ComboKeysAndSnippetsDialog(
                                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                                     )
                                                 }
-                                                TextButton(onClick = {
+                                                IconButton(onClick = {
                                                     editingSnippet = snippet
                                                     showSnippetEditor = true
                                                 }) {
-                                                    Text(stringResource(R.string.edit))
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Edit,
+                                                        contentDescription = stringResource(R.string.edit),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
                                                 }
-                                                TextButton(onClick = {
+                                                IconButton(onClick = {
                                                     onDeleteSnippet(snippet)
                                                     orderedSnippets = orderedSnippets.filterNot { it.id == snippet.id }
                                                 }) {
-                                                    Text(stringResource(R.string.delete))
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Delete,
+                                                        contentDescription = stringResource(R.string.delete),
+                                                        tint = MaterialTheme.colorScheme.error,
+                                                    )
                                                 }
                                             }
                                             if (!isDragging && snippet.id != orderedSnippets.last().id) {

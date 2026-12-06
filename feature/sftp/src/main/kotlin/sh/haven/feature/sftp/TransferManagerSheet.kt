@@ -64,10 +64,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -169,8 +172,10 @@ fun TransferManagerSheetContent(
     }
 
     if (showClearConfirm) {
-        val hasLocalFilesInHistory = remember(completedHistory) {
-            completedHistory.any { it.hasLocalDownloadedFile() }
+        val hasLocalFilesInHistory by produceState(initialValue = false, completedHistory) {
+            value = withContext(Dispatchers.IO) {
+                completedHistory.any { it.hasLocalDownloadedFile() }
+            }
         }
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },

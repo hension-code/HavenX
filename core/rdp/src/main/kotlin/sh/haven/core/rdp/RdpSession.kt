@@ -10,6 +10,10 @@ import sh.haven.rdp.RdpConfig
 import sh.haven.rdp.RdpException
 import java.io.Closeable
 import java.nio.ByteBuffer
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 
 private const val TAG = "RdpSession"
@@ -37,8 +41,30 @@ class RdpSession(
 
     @Volatile
     private var closed = false
+    @Volatile
+    var paused = false
+        set(value) {
+            field = value
+            if (!value && pendingRefresh.compareAndSet(true, false) && !closed) {
+                scheduleRefresh(immediate = true)
+            }
+        }
+
     private var client: RdpClient? = null
     private var currentBitmap: Bitmap? = null
+    // Ping-pong reusable bitmaps avoid allocating ~8.3MB per frame while keeping distinct
+    // Bitmap references so StateFlow emits updates to Compose.
+    private val displayBitmaps = arrayOfNulls<Bitmap>(2)
+    private var displayIndex = 0
+    @Volatile
+    private var lastRefreshMs = 0L
+    private val pendingRefresh = AtomicBoolean(false)
+    private val refreshScheduled = AtomicBoolean(false)
+    private val refreshExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "rdp-frame-refresh").apply { isDaemon = true }
+    }
+    @Volatile
+    private var scheduledTask: ScheduledFuture<*>? = null
 
     /** Called on frame updates. Set by the ViewModel. */
     var onFrameUpdate: ((Bitmap) -> Unit)? = null
@@ -71,19 +97,26 @@ class RdpSession(
             c.setFrameCallback(object : FrameCallback {
                 override fun onFrameUpdate(x: UShort, y: UShort, w: UShort, h: UShort) {
                     if (closed) return
-                    // Fetch updated framebuffer and convert to Bitmap
-                    refreshBitmap()
+                    if (paused) {
+                        pendingRefresh.set(true)
+                        return
+                    }
+                    scheduleRefresh(immediate = false)
                 }
 
                 override fun onResize(width: UShort, height: UShort) {
                     if (closed) return
                     Log.d(TAG, "Desktop resized: ${width}x${height}")
-                    // Recreate bitmap at new size
                     synchronized(this@RdpSession) {
-                        currentBitmap?.recycle()
+                        displayBitmaps[0] = null
+                        displayBitmaps[1] = null
                         currentBitmap = null
                     }
-                    refreshBitmap()
+                    if (paused) {
+                        pendingRefresh.set(true)
+                    } else {
+                        scheduleRefresh(immediate = true)
+                    }
                 }
             })
 
@@ -102,8 +135,38 @@ class RdpSession(
         }
     }
 
+    private fun scheduleRefresh(immediate: Boolean) {
+        if (closed) return
+        val now = System.currentTimeMillis()
+        val elapsed = now - lastRefreshMs
+        if (immediate || elapsed >= MIN_FRAME_INTERVAL_MS) {
+            if (refreshScheduled.compareAndSet(false, true)) {
+                try {
+                    refreshExecutor.execute {
+                        refreshScheduled.set(false)
+                        if (!closed && !paused) refreshBitmap()
+                    }
+                } catch (_: Exception) {
+                    refreshScheduled.set(false)
+                }
+            }
+        } else if (refreshScheduled.compareAndSet(false, true)) {
+            val delayMs = (MIN_FRAME_INTERVAL_MS - elapsed).coerceAtLeast(1L)
+            try {
+                scheduledTask = refreshExecutor.schedule({
+                    refreshScheduled.set(false)
+                    if (!closed && !paused) refreshBitmap()
+                }, delayMs, TimeUnit.MILLISECONDS)
+            } catch (_: Exception) {
+                refreshScheduled.set(false)
+            }
+        }
+    }
+
     private fun refreshBitmap() {
+        if (closed) return
         val frame = client?.getFramebuffer() ?: return
+        lastRefreshMs = System.currentTimeMillis()
         val bitmap = frameToBitmap(frame)
         synchronized(this) {
             currentBitmap = bitmap
@@ -112,12 +175,22 @@ class RdpSession(
     }
 
     /**
-     * Convert FrameData (ARGB_8888 byte array) to Android Bitmap.
+     * Convert FrameData (ARGB_8888 byte array) to a reusable ping-pong Android Bitmap.
      */
     private fun frameToBitmap(frame: FrameData): Bitmap {
         val w = frame.width.toInt()
         val h = frame.height.toInt()
-        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val bitmap = synchronized(this) {
+            displayIndex = displayIndex xor 1
+            val existing = displayBitmaps[displayIndex]
+            if (existing != null && !existing.isRecycled && existing.width == w && existing.height == h) {
+                existing
+            } else {
+                Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                    displayBitmaps[displayIndex] = it
+                }
+            }
+        }
         bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(frame.pixels))
         return bitmap
     }
@@ -168,6 +241,8 @@ class RdpSession(
         if (closed) return
         closed = true
         Log.d(TAG, "Closing RDP session $sessionId")
+        scheduledTask?.cancel(false)
+        refreshExecutor.shutdownNow()
         try {
             client?.disconnect()
         } catch (e: Exception) {
@@ -175,12 +250,14 @@ class RdpSession(
         }
         client = null
         synchronized(this) {
-            currentBitmap?.recycle()
+            displayBitmaps[0] = null
+            displayBitmaps[1] = null
             currentBitmap = null
         }
     }
 
     companion object {
+        private const val MIN_FRAME_INTERVAL_MS = 25L // ~40fps cap to avoid FFI/GC storms
         /**
          * Formats host for Rust's `format!("{}:{}", host, port)` TCP dialer.
          * Bare IPv6 literals (containing ':') are wrapped in brackets so Rust parses them cleanly.

@@ -62,6 +62,8 @@ class TerminalSession(
     private fun readLoop() {
         val buffer = ByteArray(8192)
         var pendingSent = false
+        var promptProbeChunks = 0
+        val promptProbeDeadlineMs = System.currentTimeMillis() + 5_000L
         var gotEof = false
         var gotException = false
         try {
@@ -76,15 +78,22 @@ class TerminalSession(
 
                     // After delivering output, check if we have a pending session
                     // manager command to send once the shell prompt appears.
+                    // Bound probe attempts/time so custom prompts (e.g. Starship/P10k)
+                    // don't allocate a String on every 8KB chunk for the entire session.
                     if (!pendingSent && pendingCommand != null) {
-                        val text = String(buffer, 0, bytesRead).trimEnd()
-                        if (text.isNotEmpty()) {
-                            val last = text.last()
-                            if (last == '$' || last == '#' || last == '%' || last == '>') {
-                                Log.d(TAG, "Shell prompt detected ('$last'), sending pending command")
-                                sendToSsh((pendingCommand!! + "\n").toByteArray())
-                                pendingCommand = null
-                                pendingSent = true
+                        promptProbeChunks++
+                        if (promptProbeChunks > 16 || System.currentTimeMillis() > promptProbeDeadlineMs) {
+                            pendingSent = true
+                        } else {
+                            val text = String(buffer, 0, bytesRead).trimEnd()
+                            if (text.isNotEmpty()) {
+                                val last = text.last()
+                                if (last == '$' || last == '#' || last == '%' || last == '>') {
+                                    Log.d(TAG, "Shell prompt detected ('$last'), sending pending command")
+                                    sendToSsh((pendingCommand!! + "\n").toByteArray())
+                                    pendingCommand = null
+                                    pendingSent = true
+                                }
                             }
                         }
                     }

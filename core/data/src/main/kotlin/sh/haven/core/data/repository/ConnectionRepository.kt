@@ -2,11 +2,14 @@ package sh.haven.core.data.repository
 
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import sh.haven.core.data.db.ConnectionDao
 import sh.haven.core.data.db.entities.ConnectionProfile
 import sh.haven.core.security.KeyEncryption
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -24,8 +27,14 @@ class ConnectionRepository @Inject constructor(
     private val connectionDao: ConnectionDao,
     @ApplicationContext private val context: Context,
 ) {
+    // In-memory cache mapping Tink ciphertext -> decrypted plaintext so repeated
+    // Room emissions (e.g. markConnected updating lastConnected) skip redundant AES-GCM work.
+    private val decryptCache = ConcurrentHashMap<String, String>()
+
     fun observeAll(): Flow<List<ConnectionProfile>> =
-        connectionDao.observeAll().map { list -> list.map(::decryptProfile) }
+        connectionDao.observeAll()
+            .map { list -> list.map(::decryptProfile) }
+            .flowOn(Dispatchers.Default)
 
     suspend fun getAll(): List<ConnectionProfile> =
         connectionDao.getAll().map(::decryptProfile)
@@ -52,10 +61,25 @@ class ConnectionRepository @Inject constructor(
         smbPassword = KeyEncryption.encryptString(context, profile.smbPassword),
     )
 
+    private fun decryptField(value: String?): String? {
+        if (value == null) return null
+        decryptCache[value]?.let { return it }
+        val decrypted = KeyEncryption.decryptString(context, value) ?: return null
+        if (decryptCache.size > MAX_DECRYPT_CACHE_SIZE) {
+            decryptCache.clear()
+        }
+        decryptCache[value] = decrypted
+        return decrypted
+    }
+
     private fun decryptProfile(profile: ConnectionProfile): ConnectionProfile = profile.copy(
-        sshPassword = KeyEncryption.decryptString(context, profile.sshPassword),
-        vncPassword = KeyEncryption.decryptString(context, profile.vncPassword),
-        rdpPassword = KeyEncryption.decryptString(context, profile.rdpPassword),
-        smbPassword = KeyEncryption.decryptString(context, profile.smbPassword),
+        sshPassword = decryptField(profile.sshPassword),
+        vncPassword = decryptField(profile.vncPassword),
+        rdpPassword = decryptField(profile.rdpPassword),
+        smbPassword = decryptField(profile.smbPassword),
     )
+
+    private companion object {
+        const val MAX_DECRYPT_CACHE_SIZE = 512
+    }
 }

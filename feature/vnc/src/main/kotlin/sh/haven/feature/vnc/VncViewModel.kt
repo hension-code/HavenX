@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,6 +58,24 @@ class VncViewModel @Inject constructor(
     private var client: VncClient? = null
     private var tunnelPort: Int? = null
     private var tunnelSessionId: String? = null
+
+    // Single ordered channel avoids per-touch coroutine storms and preserves input ordering.
+    private val inputChannel = Channel<() -> Unit>(Channel.UNLIMITED)
+    private var lastPointerX = Int.MIN_VALUE
+    private var lastPointerY = Int.MIN_VALUE
+    private var lastPointerMs = 0L
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            for (action in inputChannel) {
+                try {
+                    action()
+                } catch (e: Exception) {
+                    Log.w(TAG, "VNC input action failed", e)
+                }
+            }
+        }
+    }
 
     fun setActive(active: Boolean) {
         client?.paused = !active
@@ -195,38 +214,44 @@ class VncViewModel @Inject constructor(
     }
 
     fun sendPointer(x: Int, y: Int) {
-        viewModelScope.launch(Dispatchers.IO) { client?.moveMouse(x, y) }
+        val now = System.currentTimeMillis()
+        if (x == lastPointerX && y == lastPointerY) return
+        if (now - lastPointerMs < 16L) return
+        lastPointerX = x
+        lastPointerY = y
+        lastPointerMs = now
+        inputChannel.trySend { client?.moveMouse(x, y) }
     }
 
     fun pressButton(button: Int = 1) {
-        viewModelScope.launch(Dispatchers.IO) { client?.updateMouseButton(button, true) }
+        inputChannel.trySend { client?.updateMouseButton(button, true) }
     }
 
     fun releaseButton(button: Int = 1) {
-        viewModelScope.launch(Dispatchers.IO) { client?.updateMouseButton(button, false) }
+        inputChannel.trySend { client?.updateMouseButton(button, false) }
     }
 
     fun sendClick(x: Int, y: Int, button: Int = 1) {
-        viewModelScope.launch(Dispatchers.IO) {
+        inputChannel.trySend {
             client?.moveMouse(x, y)
             client?.click(button)
         }
     }
 
     fun sendKey(keySym: Int, pressed: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) { client?.updateKey(keySym, pressed) }
+        inputChannel.trySend { client?.updateKey(keySym, pressed) }
     }
 
     fun typeKey(keySym: Int) {
-        viewModelScope.launch(Dispatchers.IO) { client?.type(keySym) }
+        inputChannel.trySend { client?.type(keySym) }
     }
 
     fun scrollUp() {
-        viewModelScope.launch(Dispatchers.IO) { client?.click(4) }
+        inputChannel.trySend { client?.click(4) }
     }
 
     fun scrollDown() {
-        viewModelScope.launch(Dispatchers.IO) { client?.click(5) }
+        inputChannel.trySend { client?.click(5) }
     }
 
     override fun onCleared() {

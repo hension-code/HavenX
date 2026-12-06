@@ -22,7 +22,7 @@ import sh.haven.core.data.db.entities.Snippet
         Snippet::class,
         DownloadRecord::class,
     ],
-    version = 20,
+    version = 21,
     exportSchema = true,
 )
 abstract class HavenDatabase : RoomDatabase() {
@@ -212,6 +212,15 @@ abstract class HavenDatabase : RoomDatabase() {
                 """.trimIndent())
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_download_records_profileId` ON `download_records` (`profileId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_download_records_updatedAt` ON `download_records` (`updatedAt`)")
+            }
+        }
+
+        val MIGRATION_20_21 = object : Migration(20, 21) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_known_hosts_hostname_port` ON `known_hosts` (`hostname`, `port`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_connection_logs_profileId_timestamp` ON `connection_logs` (`profileId`, `timestamp`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_connection_logs_timestamp` ON `connection_logs` (`timestamp`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_download_records_state` ON `download_records` (`state`)")
             }
         }
     }

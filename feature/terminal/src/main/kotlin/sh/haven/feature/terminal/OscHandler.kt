@@ -86,8 +86,24 @@ class OscHandler(
             outputBuf = ByteArray(needed)
         }
         outputLen = 0
-
         val end = offset + length
+
+        // Fast path: in GROUND state with no ESC byte, bulk copy directly.
+        if (state == State.GROUND) {
+            var hasEsc = false
+            for (i in offset until end) {
+                if (data[i] == 0x1B.toByte()) {
+                    hasEsc = true
+                    break
+                }
+            }
+            if (!hasEsc) {
+                System.arraycopy(data, offset, outputBuf, 0, length)
+                outputLen = length
+                return
+            }
+        }
+
         for (i in offset until end) {
             val b = data[i]
             val u = b.toInt() and 0xFF
