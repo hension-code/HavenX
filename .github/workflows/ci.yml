@@ -36,12 +36,13 @@ jobs:
         with:
           packages: platform-tools platforms;android-36
 
-      - name: Cache Gradle packages
+      - name: Cache Gradle & Maven packages
         uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
+            ~/.m2/repository
           key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}
           restore-keys: gradle-${{ runner.os }}-
 
