@@ -1,117 +1,65 @@
 <p align="center">
-  <img src="fastlane/metadata/android/en-US/images/icon.png" width="80" alt="Haven icon" />
+  <img src="docs/icon.png" width="76" alt="HavenX icon" />
 </p>
 
 <h1 align="center">HavenX</h1>
 
 <p align="center">
-  Free SSH, VNC, RDP &amp; SFTP client for Android
+  免费开源的 Android 终端与远程桌面客户端 — 支持 SSH、Mosh、ET、SFTP/SMB、VNC 与 RDP
 </p>
 
 <p align="center">
-  English | <a href="README.zh-CN.md">简体中文</a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/hension-code/HavenX/releases/latest"><img src="https://img.shields.io/github/v/release/hension-code/HavenX?style=flat-square" alt="Release" /></a>
+  <a href="https://github.com/hension-code/HavenX/releases/latest"><img src="https://img.shields.io/github/v/release/hension-code/HavenX?style=flat-square&label=Android" alt="Release" /></a>
   <a href="https://github.com/hension-code/HavenX/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/hension-code/HavenX/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/hension-code/HavenX?style=flat-square" alt="License" /></a>
+  <a href="https://github.com/hension-code/HavenXForWindows"><img src="https://img.shields.io/badge/Windows%20桌面版-HavenXForWindows-2563eb?style=flat-square" alt="HavenX for Windows" /></a>
 </p>
 
-<p align="center">
-  <a href="https://github.com/hension-code/HavenX/releases/latest">GitHub Releases</a>
-</p>
+> [!TIP]
+> **配套桌面端**：欢迎体验同系列 Windows 客户端 👉 **[HavenX for Windows](https://github.com/hension-code/HavenXForWindows)**，支持通过 `HAVEN_BACKUP_V1` 加密备份格式在手机与电脑之间无缝互导连接配置、SSH 密钥与端口转发规则。
 
----
+## 界面预览
 
-## Upstream Attribution
+<table>
+  <tr>
+    <td align="center" valign="top"><img src="docs/screenshots/1_connections.jpg" width="210" alt="连接管理" /><br /><sub>连接管理</sub></td>
+    <td align="center" valign="top"><img src="docs/screenshots/2_terminal.jpg" width="210" alt="多标签终端" /><br /><sub>多标签终端</sub></td>
+    <td align="center" valign="top"><img src="docs/screenshots/3_desktop.jpg" width="210" alt="远程桌面" /><br /><sub>远程桌面</sub></td>
+  </tr>
+  <tr>
+    <td align="center" valign="top"><img src="docs/screenshots/4_files.jpg" width="210" alt="文件管理" /><br /><sub>文件管理</sub></td>
+    <td align="center" valign="top"><img src="docs/screenshots/5_keys.jpg" width="210" alt="SSH 密钥" /><br /><sub>SSH 密钥</sub></td>
+    <td align="center" valign="top"><img src="docs/screenshots/6_settings.jpg" width="210" alt="应用设置" /><br /><sub>应用设置</sub></td>
+  </tr>
+</table>
 
-This repository is derived from [GlassOnTin/Haven](https://github.com/GlassOnTin/Haven), licensed under [GPLv3](LICENSE).
+## 核心特性
 
-Original copyright and license notices are retained. This fork includes additional modifications maintained by `hension-code` for HavenX.
+- **连接管理**：支持 SSH、Mosh、Eternal Terminal (ET)、SMB、VNC、RDP 与 Reticulum 连接配置，内置主机密钥 TOFU 指纹校验与变更警告、自动重连、本地/远程端口转发（`-L`/`-R`）与 ProxyJump 多跳跳板机（`-J`）。
+- **多标签终端**：基于 VT100/xterm 仿真器，纯 Kotlin 实现 **Mosh** 弱网漫游与 **ET** 持久连接；支持 `tmux` / `zellij` / `screen` 会话持久化、可自由拖拽布局的快捷键盘工具栏、组合键与预设指令、6 套配色方案、文本选择复制及 OSC 52 / 8 / 9 / 777 扩展。
+- **远程桌面（VNC & RDP）**：内置 VNC（RFB 3.8）与基于 IronRDP 的 RDP 客户端，支持双指缩放平移、手势操作、全屏快捷控制与 SSH 隧道转发。
+- **文件管理（SFTP & SMB）**：多服务器文件浏览、收藏夹、隐藏文件切换与排序、内置传输管理中心（支持历史记录与跨重启续传）、远程文本编辑与文件预览。
+- **SSH 密钥管理**：本地生成 Ed25519 / RSA / ECDSA 密钥对或导入 PEM / OpenSSH 私钥，支持一键复制公钥与部署到远端 `authorized_keys`。
+- **安全与跨端备份**：支持生物识别解锁、启动自动检查更新、零遥测纯本地存储（详见 [隐私政策](PRIVACY_POLICY.md)），并支持与 **[HavenX for Windows](https://github.com/hension-code/HavenXForWindows)** 互通的加密备份导出与恢复。
 
-<p align="center">
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/2_connections_ssh.png" width="140" />
-  &nbsp;
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1_terminal.png" width="140" />
-  &nbsp;
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/5_desktop.png" width="140" />
-  &nbsp;
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/4_host_key.png" width="140" />
-  &nbsp;
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/6_keys.png" width="140" />
-  &nbsp;
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/3_connections_reticulum.png" width="140" />
-  &nbsp;
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/7_settings.png" width="140" />
-  &nbsp;
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/8_toolbar_config.png" width="140" />
-</p>
+## 下载与构建
 
----
-
-## Features
-
-**Terminal** — VT100/xterm emulator with multi-tab sessions, [Mosh](https://mosh.org) (Mobile Shell) for roaming connections and [Eternal Terminal](https://eternalterminal.dev) (ET) for persistent sessions — both with pure Kotlin protocol implementations (no native binaries), tmux/zellij/screen auto-attach, mouse mode for TUI apps, configurable keyboard toolbar (Esc, Tab, Ctrl, Alt, AltGr, arrows with key repeat), text selection with copy and Open URL, configurable font size, and six color schemes.
-
-**Desktop (VNC)** — Remote desktop viewer with RFB 3.8 protocol support. Pinch-to-zoom, two-finger pan and scroll, single-finger drag for window management, soft keyboard with X11 KeySym mapping. Fullscreen mode with NoMachine-style corner hotspot for session controls. Connect directly or tunnel through SSH. Supports Raw, CopyRect, RRE, Hextile, and ZLib encodings.
-
-**Desktop (RDP)** — Remote Desktop Protocol client built on [IronRDP](https://github.com/Devolutions/IronRDP) via UniFFI Kotlin bindings. Connects to Windows Remote Desktop, xrdp (Linux), and GNOME Remote Desktop. Pinch-to-zoom, pan, keyboard with scancode mapping, mouse input. SSH tunnel support with auto-connect through saved SSH profiles. Saved connection profiles with optional stored password.
-
-**SFTP** — Browse remote directories, upload and download files, delete, copy path, toggle hidden files, sort by name/size/date, and multi-server tabs.
-
-**SSH Keys** — Generate Ed25519, RSA, and ECDSA keys on-device. Import keys from file (PEM/OpenSSH format). One-tap public key copy and deploy key dialog for `authorized_keys` setup. Assign specific keys to individual connections.
-
-**Connections** — Saved profiles with transport selection (SSH, Mosh, Eternal Terminal, VNC, RDP, Reticulum), host key TOFU verification, fingerprint change detection, auto-reconnect with backoff, password fallback, local/remote port forwarding (-L/-R), ProxyJump multi-hop tunneling (-J) with tree view, and RDP-over-SSH tunnel profiles.
-
-**Reticulum** — Connect over [Reticulum](https://reticulum.network) mesh networks via [rnsh](https://github.com/acehoss/rnsh) or [Sideband](https://github.com/markqvist/Sideband) with announce-based destination discovery and hop count.
-
-**Security** — Biometric app lock with configurable timeout (immediate/30s/1m/5m/never), no telemetry or analytics, local storage only. See [PRIVACY_POLICY.md](PRIVACY_POLICY.md).
-
-<details>
-<summary><strong>OSC escape sequences</strong></summary>
-
-Remote programs can interact with Android through standard terminal escape sequences:
-
-| OSC | Function | Example |
-|-----|----------|---------|
-| 52 | Set clipboard | `printf '\e]52;c;%s\a' "$(echo -n text \| base64)"` |
-| 8 | Hyperlinks | `printf '\e]8;;https://example.com\aClick\e]8;;\a'` |
-| 9 | Notification | `printf '\e]9;Build complete\a'` |
-| 777 | Notification (with title) | `printf '\e]777;notify;CI;Pipeline green\a'` |
-| 7 | Working directory | `printf '\e]7;file:///home/user\a'` |
-
-Notifications appear as a toast in the foreground or as an Android notification in the background.
-
-</details>
-
-## Install
-
-| Channel | |
-|---|---|
-| [GitHub Releases](https://github.com/hension-code/HavenX/releases/latest) | Free, signed APK |
-
-### Build from source
+- **直接安装**：前往 [GitHub Releases](https://github.com/hension-code/HavenX/releases/latest) 下载签名 APK。
+- **Windows 桌面版**：前往 [HavenXForWindows](https://github.com/hension-code/HavenXForWindows/releases/latest) 获取 `.exe` 安装包。
 
 ```bash
 git clone https://github.com/hension-code/HavenX.git
 cd HavenX
-```
 
-Windows (PowerShell):
-
-```powershell
+# Windows (PowerShell)
 .\gradlew.bat assembleDebug
-```
 
-macOS/Linux:
-
-```bash
+# macOS / Linux
 ./gradlew assembleDebug
 ```
 
-Output: `app/build/outputs/apk/debug/havenx-*-debug.apk`
+输出路径：`app/build/outputs/apk/debug/`
 
-## License
+## 开源协议与致谢
 
-[GPLv3](LICENSE)
+本项目派生自 [GlassOnTin/Haven](https://github.com/GlassOnTin/Haven)，保留原始版权与许可声明，由 `hension-code` 持续维护与演进，遵循 [GPL-3.0](LICENSE) 协议开源。
