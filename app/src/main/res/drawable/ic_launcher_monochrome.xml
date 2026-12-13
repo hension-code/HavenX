@@ -7,7 +7,7 @@
 
     <!-- Bold terminal chevron > -->
     <path
-        android:pathData="M33,42 L50,54 L33,66"
+        android:pathData="M33.75,41 L50.75,53 L33.75,65"
         android:strokeColor="#FF000000"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
@@ -15,7 +15,7 @@
 
     <!-- Cursor pill _ -->
     <path
-        android:pathData="M55.5,66 L73.5,66"
+        android:pathData="M56.25,65 L74.25,65"
         android:strokeColor="#FF000000"
         android:strokeLineCap="round"
         android:strokeWidth="7.2" />

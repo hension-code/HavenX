@@ -8,7 +8,7 @@
 
     <!-- Crisp bold white terminal chevron > -->
     <path
-        android:pathData="M33,42 L50,54 L33,66"
+        android:pathData="M33.75,41 L50.75,53 L33.75,65"
         android:strokeColor="#FFF8FAFC"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
@@ -16,15 +16,15 @@
 
     <!-- Emerald cursor pill _ -->
     <path
-        android:pathData="M55.5,66 L73.5,66"
+        android:pathData="M56.25,65 L74.25,65"
         android:strokeLineCap="round"
         android:strokeWidth="7.2">
         <aapt:attr name="android:strokeColor">
             <gradient
-                android:endX="77"
-                android:endY="66"
-                android:startX="52"
-                android:startY="66"
+                android:endX="77.75"
+                android:endY="65"
+                android:startX="52.75"
+                android:startY="65"
                 android:type="linear">
                 <item
                     android:color="#FF00E676"
