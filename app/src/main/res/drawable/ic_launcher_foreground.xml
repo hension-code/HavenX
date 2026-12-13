@@ -6,17 +6,9 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Minimal active status LED glow & core (top-right inside 66dp safe zone) -->
-    <path
-        android:fillColor="#3300E676"
-        android:pathData="M73,31.2 A3.8,3.8 0 1,0 73,38.8 A3.8,3.8 0 1,0 73,31.2 Z" />
-    <path
-        android:fillColor="#FF00E676"
-        android:pathData="M73,32.7 A2.3,2.3 0 1,0 73,37.3 A2.3,2.3 0 1,0 73,32.7 Z" />
-
     <!-- Crisp bold white terminal chevron > -->
     <path
-        android:pathData="M33,43 L50,55 L33,67"
+        android:pathData="M33,42 L50,54 L33,66"
         android:strokeColor="#FFF8FAFC"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
@@ -24,15 +16,15 @@
 
     <!-- Emerald cursor pill _ -->
     <path
-        android:pathData="M55.5,67 L73.5,67"
+        android:pathData="M55.5,66 L73.5,66"
         android:strokeLineCap="round"
         android:strokeWidth="7.2">
         <aapt:attr name="android:strokeColor">
             <gradient
                 android:endX="77"
-                android:endY="67"
+                android:endY="66"
                 android:startX="52"
-                android:startY="67"
+                android:startY="66"
                 android:type="linear">
                 <item
                     android:color="#FF00E676"
