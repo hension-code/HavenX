@@ -28,9 +28,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudDownload
@@ -111,6 +113,7 @@ import sh.haven.core.data.preferences.ToolbarItem
 import sh.haven.core.data.preferences.ToolbarKey
 import sh.haven.core.data.preferences.ToolbarLayout
 import sh.haven.core.data.preferences.UserPreferencesRepository
+import sh.haven.core.data.update.AppUpdateManager
 import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -131,13 +134,17 @@ fun SettingsScreen(
     val comboKeys by viewModel.comboKeys.collectAsState()
     val snippets by viewModel.snippets.collectAsState()
     val backupStatus by viewModel.backupStatus.collectAsState()
+    val autoCheckUpdates by viewModel.autoCheckUpdates.collectAsState()
     val updateState by viewModel.updateState.collectAsState()
+    val availableUpdate = updateState as? AppUpdateManager.UpdateState.Available
     var showFontSizeDialog by remember { mutableStateOf(false) }
     var showFontDialog by remember { mutableStateOf(false) }
     var showSessionManagerDialog by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var showColorSchemeDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var manualUpdateCheckPending by remember { mutableStateOf(false) }
     var showToolbarConfigDialog by remember { mutableStateOf(false) }
     var showComboKeysDialog by remember { mutableStateOf(false) }
     var showBackupPasswordDialog by remember { mutableStateOf<BackupAction?>(null) }
@@ -315,11 +322,36 @@ fun SettingsScreen(
             }
 
             SettingsSectionCard(title = if (zh) "关于" else "About") {
+                SettingsToggleItem(
+                    icon = Icons.Filled.Autorenew,
+                    title = stringResource(R.string.auto_check_updates),
+                    subtitle = stringResource(R.string.auto_check_updates_desc),
+                    checked = autoCheckUpdates,
+                    onCheckedChange = { enabled ->
+                        viewModel.setAutoCheckUpdates(enabled, packageInfo.versionName ?: "")
+                    },
+                )
+                SettingsGroupDivider()
                 SettingsItem(
                     icon = Icons.Filled.Info,
                     title = stringResource(R.string.about_havenx),
-                    subtitle = "v${packageInfo.versionName}",
-                    onClick = { showAboutDialog = true },
+                    subtitle = if (availableUpdate != null) {
+                        if (zh) {
+                            "v${packageInfo.versionName} · 发现新版本 v${availableUpdate.versionName}"
+                        } else {
+                            "v${packageInfo.versionName} · Update v${availableUpdate.versionName} available"
+                        }
+                    } else {
+                        "v${packageInfo.versionName}"
+                    },
+                    showBadge = availableUpdate != null,
+                    onClick = {
+                        if (availableUpdate != null) {
+                            showUpdateDialog = true
+                        } else {
+                            showAboutDialog = true
+                        }
+                    },
                 )
             }
 
@@ -327,9 +359,13 @@ fun SettingsScreen(
         } // scrollable Column
     } // outer Column
 
-    LaunchedEffect(updateState) {
-        if (updateState is SettingsViewModel.UpdateState.Available) {
+    LaunchedEffect(updateState, manualUpdateCheckPending) {
+        if (manualUpdateCheckPending && updateState is AppUpdateManager.UpdateState.Available) {
+            manualUpdateCheckPending = false
             showAboutDialog = false
+            showUpdateDialog = true
+        } else if (manualUpdateCheckPending && updateState !is AppUpdateManager.UpdateState.Checking) {
+            manualUpdateCheckPending = false
         }
     }
 
@@ -344,9 +380,13 @@ fun SettingsScreen(
             },
             updateState = updateState,
             zh = zh,
-            onCheckUpdate = { viewModel.checkUpdate(packageInfo.versionName ?: "") },
-            onDismiss = { 
+            onCheckUpdate = {
+                manualUpdateCheckPending = true
+                viewModel.checkUpdate(packageInfo.versionName ?: "")
+            },
+            onDismiss = {
                 showAboutDialog = false
+                manualUpdateCheckPending = false
                 viewModel.resetUpdateState()
             },
             onOpenGitHub = {
@@ -354,16 +394,15 @@ fun SettingsScreen(
             }
         )
     }
-    
-    if (updateState is SettingsViewModel.UpdateState.Available) {
-        val availableState = updateState as SettingsViewModel.UpdateState.Available
+
+    if (showUpdateDialog && availableUpdate != null) {
         UpdateDialog(
-            versionName = availableState.versionName,
-            releaseNotes = availableState.releaseNotes,
-            downloadUrl = availableState.downloadUrl,
+            versionName = availableUpdate.versionName,
+            releaseNotes = availableUpdate.releaseNotes,
+            downloadUrl = availableUpdate.downloadUrl,
             zh = zh,
-            onDismiss = { 
-                viewModel.resetUpdateState()
+            onDismiss = {
+                showUpdateDialog = false
                 showAboutDialog = false
             }
         )
@@ -624,7 +663,7 @@ private const val GITHUB_URL = "https://github.com/hension-code/HavenX"
 private fun AboutDialog(
     versionName: String,
     versionCode: Long,
-    updateState: SettingsViewModel.UpdateState,
+    updateState: AppUpdateManager.UpdateState,
     zh: Boolean,
     onCheckUpdate: () -> Unit,
     onDismiss: () -> Unit,
@@ -667,27 +706,27 @@ private fun AboutDialog(
                 }
                 
                 when (updateState) {
-                    is SettingsViewModel.UpdateState.Idle -> {
+                    is AppUpdateManager.UpdateState.Idle -> {
                         TextButton(onClick = onCheckUpdate) {
                             Text(if (zh) "检查更新" else "Check Updates")
                         }
                     }
-                    is SettingsViewModel.UpdateState.Checking -> {
+                    is AppUpdateManager.UpdateState.Checking -> {
                         TextButton(onClick = {}, enabled = false) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         }
                     }
-                    is SettingsViewModel.UpdateState.Available -> {
+                    is AppUpdateManager.UpdateState.Available -> {
                         TextButton(onClick = {}, enabled = false) {
                             Text(if (zh) "发现新版本" else "Update found")
                         }
                     }
-                    is SettingsViewModel.UpdateState.UpToDate -> {
+                    is AppUpdateManager.UpdateState.UpToDate -> {
                         TextButton(onClick = {}, enabled = false) {
                             Text(if (zh) "已是最新" else "Up to date")
                         }
                     }
-                    is SettingsViewModel.UpdateState.Error -> {
+                    is AppUpdateManager.UpdateState.Error -> {
                         TextButton(onClick = onCheckUpdate) {
                             Text(if (zh) "重试" else "Retry")
                         }
@@ -1235,6 +1274,7 @@ private fun SettingsItem(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    showBadge: Boolean = false,
     onClick: () -> Unit = {},
 ) {
     ListItem(
@@ -1265,12 +1305,25 @@ private fun SettingsItem(
             }
         },
         trailingContent = {
-            Icon(
-                imageVector = Icons.Filled.ChevronRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                modifier = Modifier.size(18.dp),
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (showBadge) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.error),
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Filled.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier.clickable(onClick = onClick),

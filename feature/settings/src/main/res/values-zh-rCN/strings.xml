@@ -21,6 +21,8 @@
     <string name="import_from_a_backup_file">从备份文件导入</string>
     <string name="working">处理中...</string>
     <string name="about_havenx">关于 HavenX</string>
+    <string name="auto_check_updates">启动时自动检查更新</string>
+    <string name="auto_check_updates_desc">启动应用时后台检测新版本并显示红点提示</string>
     <string name="cancel">取消</string>
     <string name="export_backup_1">导出备份</string>
     <string name="restore_backup_1">恢复备份</string>

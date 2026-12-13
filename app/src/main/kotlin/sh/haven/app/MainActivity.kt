@@ -24,6 +24,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
 import com.hension.havenx.navigation.HavenNavHost
 import sh.haven.core.data.preferences.UserPreferencesRepository
+import sh.haven.core.data.update.AppUpdateManager
 import sh.haven.core.security.BiometricAuthenticator
 import sh.haven.core.ssh.SshConnectionService
 import sh.haven.core.ui.KeyEventInterceptor
@@ -35,6 +36,7 @@ class MainActivity : AppCompatActivity() {
 
     @Inject lateinit var preferencesRepository: UserPreferencesRepository
     @Inject lateinit var biometricAuthenticator: BiometricAuthenticator
+    @Inject lateinit var appUpdateManager: AppUpdateManager
 
     private fun exitIfDisconnected() {
         if (SshConnectionService.disconnectedAll) {
@@ -114,7 +116,10 @@ class MainActivity : AppCompatActivity() {
                         onUnlocked = { unlocked = true },
                     )
                 } else {
-                    HavenNavHost(preferencesRepository = preferencesRepository)
+                    HavenNavHost(
+                        preferencesRepository = preferencesRepository,
+                        appUpdateManager = appUpdateManager,
+                    )
                 }
             }
         }

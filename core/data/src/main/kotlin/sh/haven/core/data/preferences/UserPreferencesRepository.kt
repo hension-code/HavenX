@@ -43,6 +43,7 @@ class UserPreferencesRepository @Inject constructor(
     private val sftpFavoriteDirsKey = stringSetPreferencesKey("sftp_favorite_dirs")
     private val lockTimeoutKey = stringPreferencesKey("lock_timeout")
     private val languageModeKey = stringPreferencesKey("language_mode")
+    private val autoCheckUpdatesKey = booleanPreferencesKey("auto_check_updates")
 
     val biometricEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[biometricEnabledKey] ?: false
@@ -80,6 +81,10 @@ class UserPreferencesRepository @Inject constructor(
         LanguageMode.fromString(prefs[languageModeKey])
     }.distinctUntilChanged()
 
+    val autoCheckUpdates: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[autoCheckUpdatesKey] ?: true
+    }.distinctUntilChanged()
+
     suspend fun setTerminalFontSize(sizeSp: Int) {
         dataStore.edit { prefs ->
             prefs[terminalFontSizeKey] = sizeSp.coerceIn(MIN_FONT_SIZE, MAX_FONT_SIZE)
@@ -101,6 +106,12 @@ class UserPreferencesRepository @Inject constructor(
     suspend fun setLanguageMode(mode: LanguageMode) {
         dataStore.edit { prefs ->
             prefs[languageModeKey] = mode.name
+        }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[autoCheckUpdatesKey] = enabled
         }
     }
 

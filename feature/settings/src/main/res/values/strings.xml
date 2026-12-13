@@ -21,6 +21,8 @@
     <string name="import_from_a_backup_file">Import from a backup file</string>
     <string name="working">Working...</string>
     <string name="about_havenx">About HavenX</string>
+    <string name="auto_check_updates">Auto-check for updates</string>
+    <string name="auto_check_updates_desc">Check for new releases on startup and show a red badge</string>
     <string name="cancel">Cancel</string>
     <string name="export_backup_1">Export Backup</string>
     <string name="restore_backup_1">Restore Backup</string>

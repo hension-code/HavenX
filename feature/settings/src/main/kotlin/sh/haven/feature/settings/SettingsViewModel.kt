@@ -19,6 +19,7 @@ import sh.haven.core.data.preferences.TerminalComboKey
 import sh.haven.core.data.preferences.ToolbarLayout
 import sh.haven.core.data.preferences.UserPreferencesRepository
 import sh.haven.core.data.repository.SnippetRepository
+import sh.haven.core.data.update.AppUpdateManager
 import sh.haven.core.security.BiometricAuthenticator
 import javax.inject.Inject
 
@@ -29,6 +30,7 @@ class SettingsViewModel @Inject constructor(
     private val authenticator: BiometricAuthenticator,
     private val backupService: BackupService,
     private val snippetRepository: SnippetRepository,
+    private val appUpdateManager: AppUpdateManager,
 ) : ViewModel() {
 
     val biometricAvailable: Boolean =
@@ -111,6 +113,14 @@ class SettingsViewModel @Inject constructor(
                 viewModelScope,
                 SharingStarted.WhileSubscribed(5000),
                 UserPreferencesRepository.LanguageMode.SYSTEM,
+            )
+
+    val autoCheckUpdates: StateFlow<Boolean> =
+        preferencesRepository.autoCheckUpdates
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000),
+                true,
             )
 
     val sessionManager: StateFlow<UserPreferencesRepository.SessionManager> =
@@ -202,6 +212,19 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun setAutoCheckUpdates(enabled: Boolean, currentVersion: String) {
+        viewModelScope.launch {
+            preferencesRepository.setAutoCheckUpdates(enabled)
+            if (enabled) {
+                if (currentVersion.isNotEmpty() && appUpdateManager.updateState.value !is AppUpdateManager.UpdateState.Available) {
+                    appUpdateManager.checkUpdate(currentVersion, silent = true)
+                }
+            } else {
+                appUpdateManager.clearAll()
+            }
+        }
+    }
+
     fun setSessionManager(manager: UserPreferencesRepository.SessionManager) {
         viewModelScope.launch {
             preferencesRepository.setSessionManager(manager)
@@ -264,68 +287,13 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    private val _updateState = MutableStateFlow<UpdateState>(UpdateState.Idle)
-    val updateState: StateFlow<UpdateState> = _updateState.asStateFlow()
-
-    sealed interface UpdateState {
-        data object Idle : UpdateState
-        data object Checking : UpdateState
-        data class Available(val versionName: String, val releaseNotes: String, val downloadUrl: String) : UpdateState
-        data object UpToDate : UpdateState
-        data class Error(val message: String) : UpdateState
-    }
+    val updateState: StateFlow<AppUpdateManager.UpdateState> = appUpdateManager.updateState
 
     fun checkUpdate(currentVersion: String) {
-        if (_updateState.value is UpdateState.Checking) return
-        _updateState.value = UpdateState.Checking
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            try {
-                val url = java.net.URL("https://api.github.com/repos/hension-code/HavenX/releases/latest")
-                val connection = url.openConnection() as java.net.HttpURLConnection
-                connection.requestMethod = "GET"
-                connection.setRequestProperty("Accept", "application/vnd.github.v3+json")
-                
-                if (connection.responseCode == 200) {
-                    val response = connection.inputStream.bufferedReader().use { it.readText() }
-                    try {
-                        val json = org.json.JSONObject(response)
-                        val latestVersion = json.optString("tag_name", "").removePrefix("v")
-                        val releaseNotes = json.optString("body", "")
-                        val assets = json.optJSONArray("assets")
-                        var downloadUrl = ""
-                        if (assets != null) {
-                            for (i in 0 until assets.length()) {
-                                val asset = assets.getJSONObject(i)
-                                if (asset.optString("name", "").endsWith(".apk")) {
-                                    downloadUrl = asset.optString("browser_download_url", "")
-                                    break
-                                }
-                            }
-                        }
-                        
-                        if (latestVersion.isNotEmpty() && downloadUrl.isNotEmpty()) {
-                            val currentClean = currentVersion.removePrefix("v")
-                            if (latestVersion != currentClean) {
-                                _updateState.value = UpdateState.Available(latestVersion, releaseNotes, downloadUrl)
-                            } else {
-                                _updateState.value = UpdateState.UpToDate
-                            }
-                        } else {
-                            _updateState.value = UpdateState.Error("No APK found in release")
-                        }
-                    } catch (e: Exception) {
-                        _updateState.value = UpdateState.Error("Invalid response format")
-                    }
-                } else {
-                    _updateState.value = UpdateState.Error("HTTP ${connection.responseCode}")
-                }
-            } catch (e: Exception) {
-                _updateState.value = UpdateState.Error(e.message ?: "Unknown error")
-            }
-        }
+        appUpdateManager.checkUpdate(currentVersion, silent = false)
     }
 
     fun resetUpdateState() {
-        _updateState.value = UpdateState.Idle
+        appUpdateManager.resetNonAvailableState()
     }
 }

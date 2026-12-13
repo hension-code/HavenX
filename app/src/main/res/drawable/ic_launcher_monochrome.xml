@@ -5,11 +5,23 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Terminal prompt bracket > with cursor underscore -->
+    <!-- Status dot -->
     <path
-        android:fillColor="#000000"
-        android:pathData="M32,40 L52,54 L32,68 L36,72 L60,54 L36,36 Z" />
+        android:fillColor="#FF000000"
+        android:pathData="M73,32.7 A2.3,2.3 0 1,0 73,37.3 A2.3,2.3 0 1,0 73,32.7 Z" />
+
+    <!-- Bold terminal chevron > -->
     <path
-        android:fillColor="#000000"
-        android:pathData="M62,64 L78,64 L78,68 L62,68 Z" />
+        android:pathData="M33,43 L50,55 L33,67"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="7.2" />
+
+    <!-- Cursor pill _ -->
+    <path
+        android:pathData="M55.5,67 L73.5,67"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeWidth="7.2" />
 </vector>

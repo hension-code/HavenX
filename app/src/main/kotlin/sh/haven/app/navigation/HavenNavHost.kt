@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,10 +41,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import sh.haven.core.data.preferences.UserPreferencesRepository
+import sh.haven.core.data.update.AppUpdateManager
 import sh.haven.feature.connections.ConnectionsScreen
 import sh.haven.feature.keys.KeysScreen
 import sh.haven.feature.settings.SettingsScreen
@@ -53,7 +57,25 @@ import kotlin.math.abs
 @Composable
 fun HavenNavHost(
     preferencesRepository: UserPreferencesRepository,
+    appUpdateManager: AppUpdateManager,
 ) {
+    val context = LocalContext.current
+    val currentVersionName = remember(context) {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+        }.getOrDefault("")
+    }
+    val autoCheckUpdates by preferencesRepository.autoCheckUpdates
+        .collectAsState(initial = null)
+    val updateState by appUpdateManager.updateState.collectAsState()
+    val hasUpdateBadge = updateState is AppUpdateManager.UpdateState.Available
+
+    LaunchedEffect(autoCheckUpdates, currentVersionName) {
+        if (autoCheckUpdates == true && currentVersionName.isNotEmpty()) {
+            appUpdateManager.checkOnStartupIfNeeded(currentVersionName)
+        }
+    }
+
     val screens = Screen.entries
     val pagerState = rememberPagerState { screens.size }
     val coroutineScope = rememberCoroutineScope()
@@ -124,10 +146,23 @@ fun HavenNavHost(
                             val selected = pagerState.targetPage == index
                             NavigationBarItem(
                                 icon = {
-                                    Icon(
-                                        imageVector = if (selected) screen.icon else screen.unselectedIcon,
-                                        contentDescription = label,
-                                    )
+                                    val iconContent: @Composable () -> Unit = {
+                                        Icon(
+                                            imageVector = if (selected) screen.icon else screen.unselectedIcon,
+                                            contentDescription = label,
+                                        )
+                                    }
+                                    if (screen == Screen.Settings && hasUpdateBadge) {
+                                        BadgedBox(
+                                            badge = {
+                                                Badge(containerColor = MaterialTheme.colorScheme.error)
+                                            },
+                                        ) {
+                                            iconContent()
+                                        }
+                                    } else {
+                                        iconContent()
+                                    }
                                 },
                                 label = {
                                     Text(
